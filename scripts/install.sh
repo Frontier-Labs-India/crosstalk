@@ -203,6 +203,16 @@ if [ "${1:-}" = --refresh ]; then
   refresh quiet-skip
   return
 fi
+# --hosted [peer]: a new hosted hub through the control plane's GitHub device flow (hosted_signin below). Inert, with no
+# side effect at all, unless CROSS_HOSTED=1.
+HOSTED=0
+if [ "${1:-}" = --hosted ]; then
+  [ "${CROSS_HOSTED:-}" = 1 ] || { printf 'crosstalk: hosted hubs are not available yet\n' >&2; exit 2; }
+  shift; HOSTED=1
+  CONTROL="${CROSS_CONTROL:-https://app.crosstalk.frontier-labs.in}"
+  [[ "$CONTROL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || { [ "${CROSS_DEV:-}" = 1 ] && [[ "$CONTROL" =~ ^http://(127\.0\.0\.1|localhost)(:[0-9]+)?$ ]]; } \
+    || die "refusing control plane '$CONTROL': must be https://host[:port]"
+fi
 check_base "$BASE"
 
 # Friendly output for the one-line install (--refresh above stays as it was): colours and a spinner only when stdout
@@ -243,7 +253,10 @@ USAGE="usage: curl -fsSL $BASE/install.sh | bash -s -- <invite-code> <machine-na
        curl -fsSL $BASE/install.sh | bash   (no code: local mode, sessions on this machine only)"
 NAME_OK='^[a-z0-9][a-z0-9._@-]{0,62}$'
 # The code may come in CROSS_JOIN_CODE instead of the first argument, which keeps it off this script's own command line.
-if [ -n "${CROSS_JOIN_CODE:-}" ]; then
+if [ "$HOSTED" = 1 ]; then
+  [ $# -le 1 ] || die "$USAGE"
+  CODE="" PEER="${1:-}" LOCAL=0 # the code comes from the control plane
+elif [ -n "${CROSS_JOIN_CODE:-}" ]; then
   [ $# -le 1 ] || die "$USAGE"
   CODE="$CROSS_JOIN_CODE" PEER="${1:-}" LOCAL=0
 else
@@ -251,7 +264,7 @@ else
   CODE="${1:-}" PEER="${2:-}" LOCAL=0
 fi
 unset CROSS_JOIN_CODE # passed to crossctl join explicitly, never inherited by anything else
-if [ -z "$CODE" ]; then
+if [ "$HOSTED" = 0 ] && [ -z "$CODE" ]; then
   LOCAL=1 # no invite code: local mode (crossctl local), a hub on 127.0.0.1 for this machine's sessions
 elif [ -z "$PEER" ]; then
   # Under curl | bash stdin is the script itself: ask on the terminal, and only if there is one.
@@ -264,7 +277,10 @@ elif [ -z "$PEER" ]; then
 fi
 [ "$LOCAL" = 1 ] || [[ "$PEER" =~ $NAME_OK ]] || die "invalid peer name '$PEER' (lowercase letters, digits, . _ @ -)"
 # A build with no default hub (the public page): an invite code only makes sense for the hub that issued it.
-[ "$LOCAL" = 1 ] || [ -n "$HUB" ] || die "no hub to join: run the installer your hub serves (https://<your-hub>/install.sh), or set CROSS_HUB_URL=https://<your-hub> before this command"
+[ "$LOCAL" = 1 ] || [ "$HOSTED" = 1 ] || [ -n "$HUB" ] || die "no hub to join: run the installer your hub serves (https://<your-hub>/install.sh), or set CROSS_HUB_URL=https://<your-hub> before this command"
+# The control plane hands out one invite for a new hub's first machine: never spend it on a name already joined here.
+[ "$HOSTED" = 0 ] || [ ! -f "$HOME/.claude/channels/cross/$PEER.env" ] \
+  || die "already joined as $PEER on this machine (~/.claude/channels/cross/$PEER.env); a new hosted hub needs a new machine name"
 
 step "Checking requirements"
 command -v claude >/dev/null 2>&1 || die "'claude' (Claude Code) is not on PATH; install it first: https://docs.claude.com/en/docs/claude-code"
@@ -283,6 +299,84 @@ fi
 
 step "Installing the crosstalk plugin"
 spin "Downloading, verifying and registering with Claude Code" refresh install
+
+# --hosted: the device flow (POST /api/device/start, then /api/device/poll until done, refused or expired, at most 15
+# minutes). Answers are checked by bun (never eval), in an empty directory with no env file; the handle and the invite
+# code go to curl on stdin and are never printed. Sets HUB and CODE for the join below.
+HOSTED_JS='
+const dev = process.env.CROSS_DEV === "1", SEG = "(/(?!\\.+(?:/|$))[A-Za-z0-9._~-]+)*";
+const bad = () => { console.error("crosstalk: unexpected answer from the control plane"); process.exit(1); };
+const out = (...a) => { console.log(a.join("\n")); process.exit(0); };
+const str = (v, re) => typeof v === "string" && re.test(v);
+const int = (v, lo, hi, d) => (Number.isInteger(v) ? Math.min(hi, Math.max(lo, v)) : d);
+let j; try { j = JSON.parse(await Bun.stdin.text()); } catch { bad(); }
+if (!j || typeof j !== "object") bad();
+if (process.env.MODE === "start") {
+  if (!str(j.handle, /^[A-Za-z0-9_-]{16,256}$/) || !str(j.user_code, /^[A-Z0-9-]{4,16}$/)) bad();
+  // the control plane relays the GitHub device flow: any other address would be a phishing page, never shown
+  if (j.verification_uri !== "https://github.com/login/device") { console.error("crosstalk: unexpected sign-in address from the control plane; not continuing"); process.exit(1); }
+  out(j.handle, j.user_code, j.verification_uri, int(j.interval, 1, 60, 5), int(j.expires_in, 1, 900, 900));
+}
+const hub = str(j.hub, new RegExp(`^https://[A-Za-z0-9.-]+${SEG}$`)) || (dev && str(j.hub, new RegExp(`^http://(127\\.0\\.0\\.1|localhost)(:[0-9]+)?${SEG}$`)));
+if (j.status === "pending") out("pending", int(j.interval, 1, 60, 5));
+if (j.status === "done") { if (!hub || !str(j.code, /^[A-Za-z0-9_-]{6,64}$/)) bad(); out("done", j.hub, j.code); }
+if (j.status === "refused") out("refused", str(j.reason, /^[a-z_]{1,40}$/) ? j.reason : "unknown");
+if (j.status === "expired") out("expired");
+bad();
+'
+# device <start|poll> <json body>: POST it and print the checked answer. No redirects, no Origin, no cookies, no ~/.curlrc
+# (-q), https only (plain http only for the CROSS_DEV loopback control plane accepted above). Returns 1 for an answer
+# that does not check out; 3 for a failed request worth retrying (network, 429, 5xx) and 4 for a permanent one (other
+# 4xx), printing a one-line reason instead of an answer.
+device() {
+  local jd out code rc=0 proto="=https"
+  case "$CONTROL" in http://*) proto="=http" ;; esac
+  out="$(printf '%s' "$2" | curl -q -s --proto "$proto" --connect-timeout 5 --max-time 30 -X POST -H 'Content-Type: application/json' \
+    --data-binary @- -w '\n%{http_code}' "$CONTROL/api/device/$1")" || { printf 'network error, curl exit %s' "$?"; return 3; }
+  code="${out##*$'\n'}" out="${out%$'\n'*}"
+  case "$code" in
+    2[0-9][0-9]) ;;
+    429|5[0-9][0-9]) printf 'HTTP %s' "$code"; return 3 ;;
+    *) printf 'HTTP %s' "$code"; return 4 ;;
+  esac
+  # bun runs only in a fresh empty directory: never in the project's (bunfig.toml preloads), even if mktemp fails
+  jd="$(mktemp -d)" || return 1
+  [ -n "$jd" ] && [ -d "$jd" ] || return 1
+  printf '%s' "$out" | (cd "$jd" || exit 1; MODE="$1" bun --no-env-file -e "$HOSTED_JS") || rc=$?
+  rm -rf "$jd"
+  return "$rc"
+}
+hosted_signin() {
+  local a rc
+  rc=0; a="$(device start "{\"peer\":\"$PEER\"}")" || rc=$?
+  [ "$rc" = 0 ] || die "could not start the sign-in with $CONTROL${a:+ ($a)}"
+  set -f; set -- $a; set +f # five checked values, none with spaces or wildcards
+  local handle="$1" interval="$4" deadline=$(( $(date +%s) + $5 ))
+  local mins=$(( ($5 + 59) / 60 )) unit=minutes last=""
+  [ "$mins" != 1 ] || unit=minute
+  say "To create your hub, open $3 and enter the code $2 (sign in with GitHub; waiting up to $mins $unit)"
+  while :; do
+    sleep "$interval"
+    [ "$(date +%s)" -lt "$deadline" ] || die "the sign-in expired; run this line again"
+    # A failed request is retried until the deadline: the answer that carries the new hub's only invite may be next.
+    rc=0; a="$(device poll "{\"handle\":\"$handle\"}")" || rc=$?
+    if [ "$rc" = 3 ]; then # one line per distinct failure, then quiet retries until the deadline
+      [ "$a" = "$last" ] || say "the control plane did not answer ($a); still trying"
+      last="$a"; continue
+    fi
+    [ "$rc" != 4 ] || die "the control plane refused the sign-in ($a); run this line again"
+    [ "$rc" = 0 ] || die "the sign-in failed (see above); run this line again"
+    set -f; set -- $a; set +f
+    case "$1" in
+      pending) interval="$2" ;;
+      done) HUB="$2" CODE="$3"; ok "signed in; your hub is ready"; return 0 ;;
+      refused) [ "$2" = use_dashboard ] && die "this GitHub account already has a hub: add this machine from the dashboard at $CONTROL"
+        die "the control plane refused: $2" ;;
+      *) die "the sign-in expired; run this line again" ;;
+    esac
+  done
+}
+[ "$HOSTED" = 0 ] || hosted_signin
 
 if [ "$LOCAL" = 1 ]; then
   step "Starting local mode (a hub on 127.0.0.1, no server needed)"

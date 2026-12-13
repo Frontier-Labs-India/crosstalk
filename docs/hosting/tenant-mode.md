@@ -73,6 +73,37 @@ Every hub drops acknowledged messages after 30 days, expired bot state and stale
 invites expired over a day ago, audit rows older than 90 days, and conversation threads with no messages left after
 30 days (a reply on such a thread gets `not_in_thread`).
 
+## Invite lines for a hub behind a shared installer
+
+By default an invite line points at the hub's own installer: `curl -fsSL <HUB_PUBLIC_URL>/install.sh | bash -s -- <code>
+<name>`. A hub that is one of many under one hostname, each served under its own path (`https://<host>/<path>`, with the
+proxy stripping the prefix), serves no installer of its own. For such a hub set:
+
+| Variable | Example | Effect |
+|---|---|---|
+| `HUB_INSTALLER_URL` | `https://<host>/install.sh` | Invite and rotate lines (`/invite`, `/rotate`, `crossctl-admin invite` and `rotate`) become `curl -fsSL <HUB_INSTALLER_URL> \| CROSS_HUB_URL=<HUB_PUBLIC_URL> bash -s -- <code> <name>`. |
+| `HUB_PUBLIC_URL` | `https://<host>/<path>` | Required with `HUB_INSTALLER_URL`, and may then carry a path (no trailing slash). |
+
+`HUB_INSTALLER_URL` must be `https://host[:port]/path/name.sh`, and `HUB_PUBLIC_URL` `https://host[:port][/path]`, with
+only letters, digits and `. _ -` in the host and path (no `..` segments), at most 120 characters together (the line
+must fit Telegram's copy button). Anything else stops the hub at start, and `crossctl-admin` refuses to print a line.
+Unset or empty, invite lines are exactly as before.
+
+## Usage and snapshot tools
+
+Two read-only tools ship with the hub for an operator that runs them next to a hub, as the hub's own user, with the
+hub's environment (`HUB_DB` is required; neither has a default database path):
+
+- `bun hub/src/usage.ts` prints one JSON line, `{"dbBytes":..,"walBytes":..,"peers":..,"maxPeers":..}`: the database
+  and WAL file sizes, active machines, and the machine cap (`0` when no cap applies). Numbers only, never names, messages
+  or tokens.
+- `bun hub/src/snapshot.ts` writes a consistent copy of the database (`VACUUM INTO` a random `.snapshot-*` file next to
+  it, deleted as soon as it is open), gzipped, to stdout. It first removes any `.snapshot-*` left by an interrupted run.
+  One run at a time: a second one fails while `.snapshot.lock` is held (a lock older than 10 minutes is taken over).
+  On any failure it exits non-zero.
+
+Both refuse a database, WAL or shared-memory file that is a symlink, and open the database read-only.
+
 ## Not covered here
 
 Memory and CPU caps come from the container (planned: 64 MB, 0.25 CPU). Measured with Bun 1.4.5: an idle hub is about

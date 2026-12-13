@@ -9,6 +9,23 @@ import { envLimits, limitsFromEnv, ownerRefusal, statusText, type Limits } from 
 
 // HUB_PUBLIC_URL: this hub's public https origin (a compose hub sets it from DOMAIN); invite lines point at its installer.
 export const INSTALL_URL = `${process.env.HUB_PUBLIC_URL || "https://hub.authcha.cloud"}/install.sh`;
+// HUB_INSTALLER_URL (hosted hubs, path tenancy): one shared installer, told which hub to join through CROSS_HUB_URL. Both
+// URLs land unquoted in a shell line the owner pastes, so both are checked here (main.ts and admin.ts refuse to start on
+// an error) and nothing but [A-Za-z0-9.-] hosts and [A-Za-z0-9._-] path segments can reach it (no ~: a glob operator under
+// zsh's extendedglob). The installer needs a path ending in .sh; the hub may be a bare origin. Empty counts as unset.
+// The total length keeps the line within Telegram's 256-character copy button with a 63-character name.
+const SEG = "(/(?!\\.+(?:/|$))[A-Za-z0-9._-]+)";
+const INSTALLER_RE = new RegExp(`^https://[A-Za-z0-9.-]+(:[0-9]+)?${SEG}*/[A-Za-z0-9._-]*[A-Za-z0-9_-]\\.sh$`), PUBLIC_RE = new RegExp(`^https://[A-Za-z0-9.-]+(:[0-9]+)?${SEG}*$`);
+export function installerError(env: Record<string, string | undefined>): string | null {
+  const inst = env.HUB_INSTALLER_URL || "", pub = env.HUB_PUBLIC_URL || "";
+  if (!inst) return null;
+  if (!INSTALLER_RE.test(inst)) return "HUB_INSTALLER_URL must be https://host[:port]/path/name.sh (letters, digits and . _ - only)";
+  if (!PUBLIC_RE.test(pub)) return "HUB_PUBLIC_URL must be set with HUB_INSTALLER_URL, as https://host[:port][/path] (letters, digits and . _ - only, no trailing slash)";
+  if (inst.length + pub.length > 120) return "HUB_INSTALLER_URL and HUB_PUBLIC_URL must be at most 120 characters together";
+  return null;
+}
+const INSTALLER = !installerError(process.env) && process.env.HUB_INSTALLER_URL;
+const INSTALL_CMD = INSTALLER ? `curl -fsSL ${INSTALLER} | CROSS_HUB_URL=${process.env.HUB_PUBLIC_URL} bash -s --` : `curl -fsSL ${INSTALL_URL} | bash -s --`;
 
 export type Result = {
   text: string;
@@ -143,7 +160,7 @@ function candidateCard(db: Db, n: NoteRow, st: Standing, now: number): { text: s
   if (diffTarget(db, n)) buttons.push({ text: "\u{1F50D} View diff", act: `diff ${n.id}`, style: "primary" });
   return { text: lines.join("\n"), buttons: [buttons] };
 }
-const installLine = (code: string, name: string) => `curl -fsSL ${INSTALL_URL} | bash -s -- ${code} ${name}`;
+const installLine = (code: string, name: string) => `${INSTALL_CMD} ${code} ${name}`;
 const exists = (db: Db, n: string) => !!db.query("SELECT 1 FROM peers WHERE name=?").get(n);
 export const askSent = (peer: string, online: boolean) => (online
   ? `\u{1F4E8} Sent to ${peer}. Its reply will appear here; reply to this message to add more.`
@@ -175,7 +192,7 @@ export function runCommand(db: Db, now: number, cmd: string, args: string[], opt
         if (!a) {
           const code = newInvite(db, now);
           log(null, "invite");
-          return { value: code, text: `Invite code (single use, expires in 10 minutes):\n${code}\n\nOn the new machine:\ncurl -fsSL ${INSTALL_URL} | bash -s -- ${code} <peer-name>` };
+          return { value: code, text: `Invite code (single use, expires in 10 minutes):\n${code}\n\nOn the new machine:\n${installLine(code, "<peer-name>")}` };
         }
         if (a === "hub" || /^hub[-@._]/.test(a)) throw new Fail(`${a} is reserved`); // R24
         if (exists(db, a)) throw new Fail(`${a} is already enrolled; use /rotate ${a} to give it a new token`);

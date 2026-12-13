@@ -63,3 +63,28 @@ test("tenant mode: a malformed limit stops the hub at start; HUB_READONLY=1 serv
     d.close();
   } finally { p.kill(); }
 });
+
+test("malformed HUB_INSTALLER_URL stops the hub", async () => {
+  for (const extra of [{ HUB_INSTALLER_URL: "https://x.example/install.sh;id", HUB_PUBLIC_URL: "https://hub.example/t/abc" },
+    { HUB_INSTALLER_URL: "https://x.example/install.sh" }, { HUB_INSTALLER_URL: "https://x.example/install.sh", HUB_PUBLIC_URL: "https://hub.example/t/a b" }]) {
+    const p = Bun.spawn([process.execPath, MAIN], { env: env({ HUB_DB: ":memory:", HUB_PORT: String(freePort()), ...extra }), stdout: "ignore", stderr: "pipe" });
+    expect(await p.exited).toBe(1);
+    expect(await new Response(p.stderr).text()).toMatch(/HUB_(INSTALLER|PUBLIC)_URL must be/);
+  }
+  // and admin.ts (what a sibling runs for invites) refuses to print a line too
+  const path = join(mkdtempSync(join(tmpdir(), "inst-")), "hub.db");
+  const a = Bun.spawnSync([process.execPath, join(import.meta.dir, "../src/admin.ts"), "invite", "x1"], { env: env({ HUB_DB: path, HUB_INSTALLER_URL: "https://x.example/install.sh" }) });
+  expect(a.exitCode).toBe(1);
+  expect(a.stdout.toString()).toBe("");
+  expect(a.stderr.toString()).toMatch(/HUB_PUBLIC_URL must be/);
+});
+
+test("a valid HUB_INSTALLER_URL with a path HUB_PUBLIC_URL starts the hub", async () => {
+  const port = freePort();
+  const p = Bun.spawn([process.execPath, MAIN], { env: env({ HUB_DB: ":memory:", HUB_PORT: String(port), HUB_INSTALLER_URL: "https://crosstalk.frontier-labs.in/install.sh", HUB_PUBLIC_URL: "https://hub.frontier-labs.in/t/abcdefghijklmnopqrst" }), stdout: "ignore", stderr: "pipe" });
+  try {
+    let r: Response | null = null;
+    for (let i = 0; i < 50 && !r; i++) { try { r = await fetch(`http://127.0.0.1:${port}/v1/health`); } catch { await Bun.sleep(100); } }
+    expect(await r!.text()).toBe('{"ok":true}');
+  } finally { p.kill(); }
+});

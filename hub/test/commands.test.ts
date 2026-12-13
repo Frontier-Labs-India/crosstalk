@@ -536,3 +536,81 @@ test("owner commands from Telegram respect read-only and the storage cap; crossc
   expect(runCommand(db, now, "invite", [], { ...tg, limits: full })).toMatchObject({ exit: 1, text: expect.stringContaining("storage is full") });
   expect(runCommand(db, now, "invite", [], { actor: "owner-cli", limits: ro }).exit).toBeUndefined();
 });
+
+// HUB_INSTALLER_URL is read when commands.ts loads, so each environment runs in its own process.
+const lines = (extra: Record<string, string | undefined>, name = "nina") => {
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && k !== "HUB_PUBLIC_URL" && k !== "HUB_INSTALLER_URL") env[k] = v;
+  for (const [k, v] of Object.entries(extra)) if (v !== undefined) env[k] = v;
+  const src = `import { openDb } from "./src/db"; import { enroll } from "./src/auth"; import { runCommand } from "./src/commands";
+    const db = openDb(":memory:"), o = { actor: "owner-cli" };
+    const a = runCommand(db, 1, "invite", [], o), b = runCommand(db, 1, "invite", [${JSON.stringify(name)}], o);
+    enroll(db, b.value, ${JSON.stringify(name)}, 1); const c = runCommand(db, 1, "rotate", [${JSON.stringify(name)}], o);
+    console.log(JSON.stringify([a, b, c].map((r) => ({ code: r.value, text: r.text, copy: r.copy }))));`;
+  const p = Bun.spawnSync([process.execPath, "-e", src], { cwd: join(import.meta.dir, ".."), env });
+  expect(p.exitCode, p.stderr.toString()).toBe(0);
+  return JSON.parse(p.stdout.toString()) as { code: string; text: string; copy?: string }[];
+};
+
+test("install line unchanged without HUB_INSTALLER_URL", () => {
+  for (const extra of [{}, { HUB_INSTALLER_URL: "" }, { HUB_INSTALLER_URL: "", HUB_PUBLIC_URL: "" }]) {
+    const [a, b, c] = lines(extra);
+    expect(a!.text).toBe(`Invite code (single use, expires in 10 minutes):\n${a!.code}\n\nOn the new machine:\ncurl -fsSL https://hub.authcha.cloud/install.sh | bash -s -- ${a!.code} <peer-name>`);
+    expect(a!.copy).toBeUndefined();
+    expect(b!.copy).toBe(`curl -fsSL https://hub.authcha.cloud/install.sh | bash -s -- ${b!.code} nina`);
+    expect(b!.text).toBe(`Installer for nina (single use, expires in 10 minutes). Run on the new machine:\n\n${b!.copy}`);
+    expect(c!.copy).toBe(`curl -fsSL https://hub.authcha.cloud/install.sh | bash -s -- ${c!.code} nina`);
+    expect(c!.text).toBe(`New token for nina (single use, expires in 10 minutes). Run on nina's machine:\n\n${c!.copy}\n\nor, with the plugin already installed:\ncrossctl join ${c!.code} --name nina --force`);
+  }
+  // a self-hosted hub (HUB_PUBLIC_URL set, no installer): its own /install.sh, as before
+  const [, b] = lines({ HUB_PUBLIC_URL: "https://hub.example.org" });
+  expect(b!.copy).toBe(`curl -fsSL https://hub.example.org/install.sh | bash -s -- ${b!.code} nina`);
+});
+
+test("install line with installer and path hub url", () => {
+  const inst = "https://crosstalk.frontier-labs.in/install.sh", pub = "https://hub.frontier-labs.in/t/abcdefghijklmnopqrst";
+  const [a, b, c] = lines({ HUB_INSTALLER_URL: inst, HUB_PUBLIC_URL: pub });
+  const pre = `curl -fsSL ${inst} | CROSS_HUB_URL=${pub} bash -s --`;
+  expect(a!.text).toBe(`Invite code (single use, expires in 10 minutes):\n${a!.code}\n\nOn the new machine:\n${pre} ${a!.code} <peer-name>`);
+  expect(b!.copy).toBe(`${pre} ${b!.code} nina`);
+  expect(c!.copy).toBe(`${pre} ${c!.code} nina`);
+  expect(c!.text).toContain(`\n\n${pre} ${c!.code} nina\n\nor, with the plugin already installed:\ncrossctl join ${c!.code} --name nina --force`);
+});
+
+test("installerError: HUB_INSTALLER_URL and HUB_PUBLIC_URL are checked together, so no line can carry shell syntax", async () => {
+  const { installerError } = await import("../src/commands");
+  const ok = { HUB_INSTALLER_URL: "https://crosstalk.frontier-labs.in/install.sh", HUB_PUBLIC_URL: "https://hub.frontier-labs.in/t/abcdefghijklmnopqrst" };
+  expect(installerError({})).toBeNull();
+  expect(installerError({ HUB_INSTALLER_URL: "" })).toBeNull();
+  expect(installerError({ HUB_PUBLIC_URL: "anything; not checked without an installer" })).toBeNull();
+  expect(installerError(ok)).toBeNull();
+  expect(installerError({ ...ok, HUB_INSTALLER_URL: "https://a.example:8443/x/install.sh" })).toBeNull();
+  expect(installerError({ ...ok, HUB_PUBLIC_URL: "https://hub.example:8443" })).toBeNull();
+  for (const bad of ["http://x.example/install.sh", "https://x.example/install", "https://x.example/install.sh?a=1", "https://x.example/a b.sh",
+    "https://x.example/$(id).sh", "https://x.example/install.sh;id", "https://x.example/../install.sh", "https://x.example/install.sh\n", "https://x.example/" + "a".repeat(120) + ".sh"])
+    expect(installerError({ ...ok, HUB_INSTALLER_URL: bad })).toMatch(/^HUB_INSTALLER_URL/);
+  for (const bad of [undefined, "", "http://hub.example", "https://hub.example/", "https://hub.example/t/x;id", "https://hub.example/t/$(id)", "https://hub.example/t/..", "https://hub.example/t x", "https://hub.example?x"])
+    expect(installerError({ ...ok, HUB_PUBLIC_URL: bad })).toMatch(/^HUB_PUBLIC_URL/);
+});
+
+test("installerError: no ~ in either URL, the installer needs a path, a bare-host HUB_PUBLIC_URL is fine", async () => {
+  const { installerError } = await import("../src/commands");
+  const ok = { HUB_INSTALLER_URL: "https://crosstalk.frontier-labs.in/install.sh", HUB_PUBLIC_URL: "https://hub.frontier-labs.in/t/abcdefghijklmnopqrst" };
+  for (const bad of ["https://a.sh", "https://x.example.sh", "https://x.example/~me/install.sh", "https://x.example/install~.sh"])
+    expect(installerError({ ...ok, HUB_INSTALLER_URL: bad })).toMatch(/^HUB_INSTALLER_URL/);
+  expect(installerError({ ...ok, HUB_PUBLIC_URL: "https://hub.example/~t" })).toMatch(/^HUB_PUBLIC_URL/);
+  expect(installerError({ ...ok, HUB_PUBLIC_URL: "https://hub.example" })).toBeNull();
+});
+
+test("a 63-character name with 120 characters of URLs fits Telegram's 256-character copy button; 121 is refused", async () => {
+  const { installerError } = await import("../src/commands");
+  const inst = "https://i.example/" + "a".repeat(33) + "/install.sh", pub = "https://h.example/t/" + "b".repeat(120 - inst.length - 20);
+  expect(inst.length + pub.length).toBe(120);
+  const name = "n" + "a".repeat(62);
+  const [, b, c] = lines({ HUB_INSTALLER_URL: inst, HUB_PUBLIC_URL: pub }, name);
+  for (const r of [b!, c!]) {
+    expect(r.copy).toBe(`curl -fsSL ${inst} | CROSS_HUB_URL=${pub} bash -s -- ${r.code} ${name}`);
+    expect(r.copy!.length).toBeLessThanOrEqual(256);
+  }
+  expect(installerError({ HUB_INSTALLER_URL: inst, HUB_PUBLIC_URL: pub + "b" })).toMatch(/at most 120 characters/);
+});

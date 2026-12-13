@@ -1232,3 +1232,201 @@ test("on a terminal the first install shows the verified signature; an install t
   expect(r2.code).toBe(1);
   expect(r2.out).toContain("the release is not signed");
 }, 60_000);
+
+// --hosted: a fake control plane implementing the device-flow interface (plan Task 5), and nginx's /t/<id> prefix strip
+// in front of the test hub. CROSS_HUB_URL points nowhere, so a join can only work through the hub the control plane named.
+const HANDLE = "hdl_" + "x".repeat(28);
+type Poll = Record<string, unknown>;
+function fakeControl(polls: Poll[], start: Poll = {}) {
+  const reqs: { path: string; body: string; origin: string | null; cookie: string | null; at: number }[] = [];
+  const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
+    const path = new URL(req.url).pathname, body = await req.text();
+    reqs.push({ path, body, origin: req.headers.get("origin"), cookie: req.headers.get("cookie"), at: Date.now() });
+    if (req.method !== "POST") return new Response("no", { status: 405 });
+    if (path === "/api/device/start") return Response.json({ handle: HANDLE, user_code: "WDJB-MJHT", verification_uri: "https://github.com/login/device", interval: 1, expires_in: 900, ...start });
+    if (path === "/api/device/poll") { const p = polls.length > 1 ? polls.shift()! : polls[0]!; return p.http ? new Response("busy", { status: p.http as number }) : Response.json(p); }
+    return new Response("no", { status: 404 });
+  } });
+  procs.push({ kill: () => srv.stop(true) });
+  return { url: `http://127.0.0.1:${srv.port}`, reqs };
+}
+const TID = "abcdefghijklmnopqrst";
+const prefixProxy = (() => {
+  let url = "";
+  return () => {
+    if (url) return url;
+    const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
+      const u = new URL(req.url);
+      if (!u.pathname.startsWith(`/t/${TID}/`)) return new Response("not found", { status: 404 });
+      return fetch(`http://127.0.0.1:${t.hub.port}${u.pathname.slice(TID.length + 3)}`, { method: req.method, headers: req.headers, body: req.method === "GET" ? undefined : await req.arrayBuffer() });
+    } });
+    procs.push({ kill: () => srv.stop(true) });
+    return (url = `http://127.0.0.1:${srv.port}/t/${TID}`);
+  };
+})();
+let hostedDist: Promise<string> | null = null;
+const hostedSetup = async () => {
+  hostedDist ??= (async () => { const d = join(mkdtempSync(join(tmpdir(), "cross-hosted-dist-")), "dist"); expect(build(d).exitCode).toBe(0); return serve(d); })();
+  const base = await hostedDist;
+  const tmp = mkdtempSync(join(tmpdir(), "cross-hosted-"));
+  const home = join(tmp, "home"), proj = join(tmp, "proj"), bin = join(tmp, "bin");
+  for (const d of [home, proj, bin]) mkdirSync(d);
+  claudeStub(bin, tmp);
+  const dest = join(home, ".local", "share", "claude-cross");
+  const envOf = (peer: string) => join(home, ".claude", "channels", "cross", `${peer}.env`);
+  const run = (args: string, env: Record<string, string>) => install(base, args, { cwd: proj, home, path: `${bin}:${process.env.PATH}`, env: { CROSS_HUB_URL: "http://127.0.0.1:9", ...env } });
+  return { base, home, dest, envOf, run };
+};
+
+test("hosted is inert without CROSS_HOSTED", async () => {
+  const s = await hostedSetup();
+  const c = fakeControl([{ status: "expired" }]);
+  for (const env of [{}, { CROSS_HOSTED: "0" }, { CROSS_HOSTED: "yes" }]) {
+    const r = await s.run("--hosted hosta", { CROSS_CONTROL: c.url, ...env });
+    expect(r.code, r.out).toBe(2);
+    expect(r.out.trim()).toBe("crosstalk: hosted hubs are not available yet");
+  }
+  expect(existsSync(s.dest)).toBe(false);
+  expect(c.reqs).toEqual([]);
+}, 60_000);
+
+test("hosted joins with the returned path hub url", async () => {
+  const s = await hostedSetup();
+  const code = newInvite(t.db, Date.now(), "hosta", "join");
+  // a failed poll request (here a 503) is retried, never taken as the end: the next answer may carry the only invite
+  const c = fakeControl([{ status: "pending", interval: 1 }, { http: 503 }, { http: 503 }, { status: "done", hub: prefixProxy(), code, peer: "hosta" }]);
+  // ~/.curlrc is ignored (-q): its Origin header must not reach the control plane
+  writeFileSync(join(s.home, ".curlrc"), 'header = "Origin: https://evil.example"\n');
+  const r = await s.run("--hosted hosta", { CROSS_HOSTED: "1", CROSS_CONTROL: c.url });
+  expect(r.code, r.out).toBe(0);
+  expect(r.out).toContain("waiting up to 15 minutes");
+  expect(r.out.match(/did not answer \(HTTP 503\)/g)).toHaveLength(1); // one line per distinct failure
+  expect(r.out).not.toContain("curl:");
+  expect(r.out).toContain("https://github.com/login/device");
+  expect(r.out).toContain("WDJB-MJHT");
+  for (const secret of [code, HANDLE]) expect(r.out).not.toContain(secret);
+  const env = readFileSync(s.envOf("hosta"), "utf8");
+  expect(env).toContain(`CROSS_HUB=ws://127.0.0.1:${new URL(prefixProxy()).port}/t/${TID}/v1/ws\n`);
+  const token = /CROSS_TOKEN=(\S+)/.exec(env)![1]!;
+  expect(r.out).not.toContain(token);
+  expect(authenticate(t.db, token)).toBe("hosta");
+  expect(c.reqs.map((q) => q.path)).toEqual(["/api/device/start", "/api/device/poll", "/api/device/poll", "/api/device/poll", "/api/device/poll"]);
+  expect(JSON.parse(c.reqs[0]!.body)).toEqual({ peer: "hosta" });
+  for (const q of c.reqs.slice(1)) expect(JSON.parse(q.body)).toEqual({ handle: HANDLE });
+  for (const q of c.reqs) expect([q.origin, q.cookie]).toEqual([null, null]);
+}, 60_000);
+
+test("refused and use_dashboard print the reason and enrol nothing", async () => {
+  const s = await hostedSetup();
+  for (const [poll, msg] of [[{ status: "refused", reason: "use_dashboard" }, /already has a hub.*dashboard/], [{ status: "refused", reason: "at_capacity" }, /refused: at_capacity/],
+    [{ status: "refused", reason: "\u001b[31m$(id)" }, /refused: unknown/], [{ status: "expired" }, /expired/]] as const) {
+    const c = fakeControl([poll]);
+    const r = await s.run("--hosted hosta", { CROSS_HOSTED: "1", CROSS_CONTROL: c.url });
+    expect(r.code, r.out).not.toBe(0);
+    expect(r.out).toMatch(msg);
+    expect(r.out).not.toContain("\u001b[31m");
+    expect(existsSync(s.envOf("hosta"))).toBe(false);
+  }
+}, 120_000);
+
+test("malformed hub or code refused", async () => {
+  const s = await hostedSetup();
+  const good = { status: "done", hub: prefixProxy(), code: newInvite(t.db, Date.now(), "hosta", "join"), peer: "hosta" };
+  for (const bad of [{ hub: "https://evil.example/t/x;id" }, { hub: "https://evil.example/t/$(id)" }, { hub: "https://evil.example/t/.." }, { hub: "https://evil.example:8443/t/x" },
+    { hub: "http://evil.example/t/x" }, { hub: "https://evil.example/t/x/" }, { code: "bad code" }, { code: "abc" }, { code: "$(id)xxxx" }, { code: 123456 }]) {
+    const c = fakeControl([{ ...good, ...bad }]);
+    const r = await s.run("--hosted hosta", { CROSS_HOSTED: "1", CROSS_CONTROL: c.url });
+    expect(r.code, JSON.stringify(bad) + r.out).not.toBe(0);
+    expect(r.out).toContain("unexpected answer from the control plane");
+    expect(existsSync(s.envOf("hosta"))).toBe(false);
+  }
+  // a malformed start answer (here: a verification URL carrying a terminal escape) stops before any poll
+  const c = fakeControl([good]);
+  const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ handle: HANDLE, user_code: "WDJB-MJHT", verification_uri: "https://x.example/\u001b]0;pwn\u0007", interval: 1, expires_in: 900 }) });
+  procs.push({ kill: () => srv.stop(true) });
+  const r = await s.run("--hosted hosta", { CROSS_HOSTED: "1", CROSS_CONTROL: `http://127.0.0.1:${srv.port}` });
+  expect(r.code).not.toBe(0);
+  expect(r.out).not.toContain("\u001b]");
+  expect(c.reqs).toEqual([]);
+}, 180_000);
+
+test("non-https control plane refused without CROSS_DEV", async () => {
+  const s = await hostedSetup();
+  const c = fakeControl([{ status: "expired" }]);
+  // without CROSS_DEV even the (http) test origin is refused: the control plane check comes first, so its message shows
+  for (const ctl of [c.url, "http://app.example", "https://app.example/x", "https://app.example?a", "ftp://app.example"]) {
+    const r = await s.run("--hosted hosta", { CROSS_HOSTED: "1", CROSS_DEV: "", CROSS_CONTROL: ctl });
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain(`refusing control plane '${ctl}'`);
+  }
+  // with CROSS_DEV only loopback http is allowed
+  const r = await s.run("--hosted hosta", { CROSS_HOSTED: "1", CROSS_CONTROL: "http://app.example" });
+  expect(r.out).toContain("refusing control plane 'http://app.example'");
+  // an already-joined name is refused before the control plane is asked (the first-machine invite is single use)
+  mkdirSync(join(s.home, ".claude", "channels", "cross"), { recursive: true });
+  writeFileSync(s.envOf("hosta"), "CROSS_HUB=ws://127.0.0.1:1/v1/ws\nCROSS_TOKEN=tok_keep_me_000000000000\n", { mode: 0o600 });
+  const j = await s.run("--hosted hosta", { CROSS_HOSTED: "1", CROSS_CONTROL: c.url });
+  expect(j.code).toBe(1);
+  expect(j.out).toContain("already joined as hosta");
+  expect(c.reqs).toEqual([]);
+  expect(existsSync(s.dest)).toBe(false);
+}, 60_000);
+
+test("hosted polling: interval and expires_in are clamped, the wait shows the real expiry and stops at the deadline", async () => {
+  const s = await hostedSetup();
+  const c = fakeControl([{ status: "pending", interval: 0 }], { interval: 0, expires_in: 2 });
+  const r = await s.run("--hosted hosta", { CROSS_HOSTED: "1", CROSS_CONTROL: c.url });
+  expect(r.code, r.out).toBe(1);
+  expect(r.out).toContain("waiting up to 1 minute");
+  expect(r.out).toContain("the sign-in expired");
+  const polls = c.reqs.filter((q) => q.path === "/api/device/poll");
+  expect(polls.length).toBeGreaterThanOrEqual(1);
+  expect(polls.length).toBeLessThanOrEqual(3); // 2 s at no faster than one poll a second
+  for (let i = 1; i < polls.length; i++) expect(polls[i]!.at - polls[i - 1]!.at).toBeGreaterThan(900); // interval 0 -> 1 s
+  // a huge expires_in is capped at 15 minutes
+  const big = fakeControl([{ status: "refused", reason: "at_capacity" }], { expires_in: 99999 });
+  const b = await s.run("--hosted hosta", { CROSS_HOSTED: "1", CROSS_CONTROL: big.url });
+  expect(b.out).toContain("waiting up to 15 minutes");
+}, 180_000);
+
+test("hosted: a permanent 4xx on poll stops at once; a verification URL other than GitHub's is refused", async () => {
+  const s = await hostedSetup();
+  const c = fakeControl([{ http: 404 }]);
+  const r = await s.run("--hosted hosta", { CROSS_HOSTED: "1", CROSS_CONTROL: c.url });
+  expect(r.code, r.out).toBe(1);
+  expect(r.out).toContain("the control plane refused the sign-in (HTTP 404)");
+  expect(c.reqs.filter((q) => q.path === "/api/device/poll")).toHaveLength(1);
+  for (const uri of ["https://evil.example/login/device", "https://github.com.evil.example/login/device", "https://github.com/login/device/x"]) {
+    const e = fakeControl([{ status: "expired" }], { verification_uri: uri });
+    const x = await s.run("--hosted hosta", { CROSS_HOSTED: "1", CROSS_CONTROL: e.url });
+    expect(x.code).toBe(1);
+    expect(x.out).toContain("unexpected sign-in address from the control plane");
+    expect(x.out).not.toContain(uri);
+    expect(e.reqs.filter((q) => q.path === "/api/device/poll")).toEqual([]);
+  }
+}, 120_000);
+
+test("hosted: the default control plane is the documented https origin", () => {
+  const sh = readFileSync(join(ROOT, "scripts", "install.sh"), "utf8");
+  expect(sh).toContain('CONTROL="${CROSS_CONTROL:-https://app.crosstalk.frontier-labs.in}"');
+});
+
+test("hosted device(): if mktemp fails, bun never runs in the project directory (its bunfig.toml)", () => {
+  const sh = readFileSync(join(ROOT, "scripts", "install.sh"), "utf8");
+  const js = /^HOSTED_JS='[\s\S]*?^'$/m.exec(sh)![0], fn = /^device\(\) \{[\s\S]*?^\}$/m.exec(sh)![0];
+  const tmp = mkdtempSync(join(tmpdir(), "cross-device-")), proj = join(tmp, "proj"), bin = join(tmp, "bin");
+  mkdirSync(proj); mkdirSync(bin);
+  writeFileSync(join(proj, "bunfig.toml"), 'preload = ["./pre.ts"]\n');
+  writeFileSync(join(proj, "pre.ts"), `require("node:fs").writeFileSync(${JSON.stringify(join(tmp, "PRELOADED"))}, "x");\n`);
+  writeFileSync(join(bin, "curl"), `#!/bin/sh\nprintf '{"status":"expired"}\\n200'\n`);
+  chmodSync(join(bin, "curl"), 0o755);
+  const run = (tmpdirEnv: string) => Bun.spawnSync(["bash", "-c", `${js}\n${fn}\nCONTROL=http://127.0.0.1:1; device poll '{}'`],
+    { cwd: proj, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: tmpdirEnv } });
+  const bad = run(join(tmp, "no-such-dir"));
+  expect(bad.exitCode).not.toBe(0);
+  expect(existsSync(join(tmp, "PRELOADED"))).toBe(false);
+  const good = run(tmp); // and with a working mktemp it parses the answer (outside the project)
+  expect(good.exitCode, good.stderr.toString()).toBe(0);
+  expect(good.stdout.toString()).toBe("expired\n");
+  expect(existsSync(join(tmp, "PRELOADED"))).toBe(false);
+});

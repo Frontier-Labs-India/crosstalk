@@ -4,6 +4,7 @@ import { startHub } from "./server";
 import { purge } from "./messages";
 import { limitsFromEnv, tenantPurge, trimToFit, type Limits } from "./limits";
 import type { Callback } from "./approvals";
+import { installerError } from "./commands";
 import { fetchTelegram, handleBotCallback, handleMessage, maybeDigest, notifyAskReply, notifyJoin, pollTelegram, setBotProfile, setOwnerCommands, type BotApi, type BotCtx } from "./telegram";
 
 const env = process.env;
@@ -22,6 +23,9 @@ if (telegramOn && (!Number.isSafeInteger(ownerId) || ownerId <= 0 || (!fake && !
 // Tenant limits (HUB_TENANT_MODE, HUB_MAX_*, HUB_READONLY*): a malformed value stops the hub rather than run without a cap.
 let limits: Limits;
 try { limits = limitsFromEnv(env); } catch (e) { console.error((e as Error).message); process.exit(1); }
+// HUB_INSTALLER_URL (with HUB_PUBLIC_URL): a malformed value stops the hub rather than print a broken or unsafe install line.
+const installerBad = installerError(env);
+if (installerBad) { console.error(installerBad); process.exit(1); }
 const anyLimit = limits.tenant || limits.readonly || !!limits.readonlyFile || Object.values(limits).some((v) => typeof v === "number");
 
 const db = openDb(env.HUB_DB ?? "/var/lib/claude-cross/hub.db");
