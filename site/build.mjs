@@ -36,6 +36,8 @@ const SECURITY_EXPIRES = "2027-12-13T00:00:00.000Z"; // security.txt Expires; --
 const ALLOWED_ORIGINS = [SITE_URL, "https://github.com", "https://schema.org", "http://www.w3.org", "http://scripts.sil.org", "https://openfontlicense.org", "http://www.sitemaps.org", "https://code.claude.com/docs/", "https://bun.sh", "https://llmstxt.org"];
 const BUDGET = 300 * 1024; // bytes per page: the HTML and everything it loads, not og.png (link previews only)
 const DIST = ["install.sh", "dl"]; // installer files copied from build-dist.sh, outside the budget and origin checks
+// Files copied from the repo into public/ at build time (gitignored there; one copy in git): [from, to]
+const COPY = [["docs/assets/demo/demo.mp4", "assets/demo/demo.mp4"], ["docs/assets/demo/demo.webm", "assets/demo/demo.webm"], ["docs/assets/demo/demo-poster.webp", "assets/demo/demo-poster.webp"], ["docs/assets/badges", "badges"]];
 const GROUPS = ["Start", "Use", "Reference", "Compare"]; // docs side nav, in this order
 
 const FAQ = [
@@ -84,7 +86,8 @@ export function extraHead(cfg) {
   return out.join("\n");
 }
 
-function head({ title, description, path, type = "article", jsonld, robots, cfg }) {
+// image: a 1200x630 share card (docs pages: site/public/assets/cards/<page>.png, made by scripts/render-share.mjs)
+function head({ title, description, path, type = "article", jsonld, robots, cfg, image = "/og.png", imageAlt = "Two Claude Code terminals, on a laptop and a server, exchanging a message through a crosstalk hub." }) {
   const url = SITE_URL + path;
   return [
     `<meta charset="utf-8">`, `<meta name="viewport" content="width=device-width, initial-scale=1">`,
@@ -94,11 +97,11 @@ function head({ title, description, path, type = "article", jsonld, robots, cfg 
     `<meta name="theme-color" content="#eef1f5" media="(prefers-color-scheme: light)">`, `<meta name="theme-color" content="#141a2b" media="(prefers-color-scheme: dark)">`,
     `<meta property="og:type" content="${type}">`, `<meta property="og:site_name" content="crosstalk">`,
     `<meta property="og:title" content="${esc(title)}">`, `<meta property="og:description" content="${esc(description)}">`,
-    `<meta property="og:url" content="${url}">`, `<meta property="og:image" content="${SITE_URL}/og.png">`,
+    `<meta property="og:url" content="${url}">`, `<meta property="og:image" content="${SITE_URL}${image}">`,
     `<meta property="og:image:width" content="1200">`, `<meta property="og:image:height" content="630">`,
-    `<meta property="og:image:alt" content="Two Claude Code terminals, on a laptop and a server, exchanging a message through a crosstalk hub.">`,
+    `<meta property="og:image:alt" content="${esc(imageAlt)}">`,
     `<meta name="twitter:card" content="summary_large_image">`, `<meta name="twitter:title" content="${esc(title)}">`,
-    `<meta name="twitter:description" content="${esc(description)}">`, `<meta name="twitter:image" content="${SITE_URL}/og.png">`,
+    `<meta name="twitter:description" content="${esc(description)}">`, `<meta name="twitter:image" content="${SITE_URL}${image}">`, `<meta name="twitter:image:alt" content="${esc(imageAlt)}">`,
     `<link rel="icon" href="/favicon.ico" sizes="32x32">`, `<link rel="icon" href="/favicon.svg" type="image/svg+xml">`,
     `<link rel="apple-touch-icon" href="/apple-touch-icon.png">`, `<link rel="manifest" href="/site.webmanifest">`,
     `<link rel="preload" href="/assets/bricolage.woff2" as="font" type="font/woff2" crossorigin>`,
@@ -169,7 +172,7 @@ function renderDoc(p, i, pages, cfg) {
   if (p.name === "index") content += GROUPS.map((g) => `<h2 id="${g.toLowerCase()}">${g}</h2><ul class="cards">${pages.filter((q) => q.meta.group === g && q !== p).map((q) => `<li><a href="${q.path}"><b>${esc(q.h1)}</b><span>${esc(q.meta.description)}</span></a></li>`).join("")}</ul>`).join("\n");
   // The summary under the h1 is the meta description: one source for what the page claims to cover.
   return fill(read("doc.html"), {
-    HEAD: head({ title: p.meta.title, description: p.meta.description, path: p.path, type: p.name === "index" ? "website" : "article", jsonld: docJsonLd(p, pages), cfg }),
+    HEAD: head({ title: p.meta.title, description: p.meta.description, path: p.path, type: p.name === "index" ? "website" : "article", jsonld: docJsonLd(p, pages), cfg, image: `/assets/cards/${p.name}.png`, imageAlt: `crosstalk docs: ${p.h1}` }),
     TOP: top(p.path), TOC_CLASS: toc ? " toc-on" : "", SIDE: side, CRUMBS: crumbs, H1: esc(p.h1), SUMMARY: inline(p.meta.description),
     CONTENT: content, PAGER: pager, TOC: toc, UPDATED: p.meta.updated, UPDATED_TEXT: DATE(p.meta.updated), VERSION,
     EDIT: `${REPO}/edit/${BRANCH}/site/docs/${p.file}`, FOOT, JS: minJs(read("copy.js")),
@@ -235,6 +238,7 @@ export function render(cfg) {
 const config = JSON.parse(readFileSync(join(dir, "config.json"), "utf8"));
 const built = render(config);
 for (const [f, s] of Object.entries(built)) { mkdirSync(dirname(join(pub, f)), { recursive: true }); writeFileSync(join(pub, f), s); }
+for (const [from, to] of COPY) { mkdirSync(dirname(join(pub, to)), { recursive: true }); cpSync(join(root, from), join(pub, to), { recursive: true }); }
 // installer files, as the hub serves them: /install.sh and /dl/{claude-cross.tar.gz,.sha256,version.json}
 const tmp = mkdtempSync(join(tmpdir(), "crosstalk-dist-"));
 try {
@@ -244,17 +248,20 @@ try {
 console.log(`built site/public (${Object.keys(built).filter((f) => f.endsWith(".html")).length} pages)`);
 
 // ---- check ----------------------------------------------------------------------------------------------------------
-// Resources a page loads (not links it offers): script/img/iframe/source/video/audio/embed src and srcset, stylesheet,
+// Resources a page loads (not links it offers): script/img/iframe/source/video/audio/embed src and srcset, video poster, stylesheet,
 // preload, icon and manifest links, and url() in inline CSS.
 export function loads(html) {
   const out = [];
   for (const [tag] of html.matchAll(/<(script|img|iframe|source|video|audio|embed|track)\b[^>]*>/gi))
-    for (const [, , v] of tag.matchAll(/\s(src|srcset)="([^"]*)"/gi)) out.push(...v.split(",").map((s) => s.trim().split(/\s+/)[0]));
+    for (const [, , v] of tag.matchAll(/\s(src|srcset|poster)="([^"]*)"/gi)) out.push(...v.split(",").map((s) => s.trim().split(/\s+/)[0]));
   for (const [tag] of html.matchAll(/<link\b[^>]*>/gi))
     if (/\srel="[^"]*\b(stylesheet|preload|modulepreload|prefetch|preconnect|dns-prefetch|icon|apple-touch-icon|manifest)\b/i.test(tag)) out.push(/\shref="([^"]*)"/i.exec(tag)?.[1] ?? "");
   for (const [style] of html.matchAll(/<style[^>]*>[\s\S]*?<\/style>/gi)) for (const [, u] of style.matchAll(/url\(\s*["']?([^"')]+)/g)) out.push(u);
   return out.filter((u) => u !== undefined);
 }
+// A <video preload="none"> fetches its sources only when the visitor presses play: they count for the origin checks,
+// not for the page weight (its poster does count).
+export const eager = (html) => html.replace(/(<video\b[^>]*\spreload="none"[^>]*>)([\s\S]*?)(<\/video>)/gi, (m, a, b, c) => a + b.replace(/<source\b[^>]*>/gi, "") + c);
 const external = (u) => !(u.startsWith("/") && !u.startsWith("//")) && !u.startsWith("data:") && !u.startsWith("#");
 
 if (process.argv.includes("--check")) {
@@ -306,6 +313,17 @@ if (process.argv.includes("--check")) {
       if (/```|\]\(/.test(h.replace(/<pre[\s\S]*?<\/pre>/g, ""))) fail(`${r}: unconverted markdown`);
     }
   }
+  // share cards: one per docs page (its og:image) and one per cookbook recipe, 1200x630 PNG
+  const pngSize = (f) => { const b = readFileSync(f); return b.toString("latin1", 1, 4) === "PNG" ? [b.readUInt32BE(16), b.readUInt32BE(20)] : null; };
+  const cookbook = pages.find((p) => p.name === "cookbook");
+  const cardFiles = [...pages.map((p) => `${p.name}.png`), ...(cookbook?.sections.filter((s) => s.level === 2).map((s) => `cookbook-${s.id}.png`) ?? [])];
+  for (const c of cardFiles) {
+    const f = join(pub, "assets/cards", c);
+    if (!existsSync(f)) { fail(`missing share card assets/cards/${c}: run scripts/render-share.mjs`); continue; }
+    if (String(pngSize(f)) !== "1200,630") fail(`assets/cards/${c} is not a 1200x630 PNG`);
+  }
+  for (const p of pages) if (!readFileSync(join(pub, p.path.slice(1), "index.html"), "utf8").includes(`<meta property="og:image" content="${SITE_URL}/assets/cards/${p.name}.png">`)) fail(`${p.path}: og:image is not its card`);
+
   // the home page links to the docs from its nav and footer
   const home = readFileSync(join(pub, "index.html"), "utf8");
   if (!/<nav aria-label="Main">[\s\S]*?href="\/docs\/"[\s\S]*?<\/nav>/.test(home)) fail("index.html: nav does not link to /docs/");
@@ -363,7 +381,8 @@ if (process.argv.includes("--check")) {
   let heaviest = ["", 0];
   for (const f of htmls) {
     const h = readFileSync(f, "utf8");
-    const w = statSync(f).size + [...new Set(loads(h).filter((u) => !external(u) && u.startsWith("/")))].reduce((n, u) => n + (existsSync(join(pub, u)) ? statSync(join(pub, u)).size : 0), 0);
+    for (const u of loads(h).filter((u) => !external(u) && u.startsWith("/"))) if (!existsSync(join(pub, u))) fail(`${rel(f)}: loads missing ${u}`);
+    const w = statSync(f).size + [...new Set(loads(eager(h)).filter((u) => !external(u) && u.startsWith("/")))].reduce((n, u) => n + (existsSync(join(pub, u)) ? statSync(join(pub, u)).size : 0), 0);
     if (w > BUDGET) fail(`${rel(f)}: page weight ${w} > ${BUDGET}`);
     if (w > heaviest[1]) heaviest = [rel(f), w];
   }

@@ -6,6 +6,7 @@ test("inline: code spans are escaped and untouched by other markup", () => {
     'run <code>a *b* &lt;c&gt;</code> and <strong>bold</strong> <em>it</em> <a href="/docs/">x</a>');
   expect(inline("a <your-hub> & b")).toBe("a &lt;your-hub&gt; &amp; b");
   expect(() => inline("[x](javascript:alert(1))")).toThrow("link scheme");
+  expect(inline("![a b](/badges/x.svg 148x20)")).toBe('<img src="/badges/x.svg" alt="a b" width="148" height="20">');
 });
 
 test("blocks: headings, lists, tables with | in code, fences, callouts", () => {

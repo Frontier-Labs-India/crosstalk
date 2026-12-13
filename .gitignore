@@ -5,3 +5,5 @@ dist/
 deploy/compose/.env
 site/public/install.sh
 site/public/dl/
+site/public/assets/demo/
+site/public/badges/

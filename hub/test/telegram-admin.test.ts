@@ -10,12 +10,17 @@ import { DIGEST_EVERY_MS, maybeDigest, EFFECT_PARTY, handleBotCallback, handleMe
 const OWNER = 42;
 const calls: any[] = [];
 let mid = 5000;
+// Like Telegram: every button has exactly one action (callback_data, url, copy_text or disabled).
+const oneAction = (kb?: any[][]) => {
+  for (const b of kb?.flat() ?? []) if (["callback_data", "url", "copy_text", "disabled"].filter((k) => k in b).length !== 1) throw new Error(`button with not exactly one action: ${JSON.stringify(b)}`);
+};
 const tg: BotApi = {
-  async send(text, id) { calls.push({ m: "send", text, id }); return 900 + id; },
-  async edit(mid, text, kb) { calls.push({ m: "edit", mid, text, kb }); },
+  async send(text, id, extra) { oneAction(extra); calls.push({ m: "send", text, id }); return 900 + id; },
+  async edit(mid, text, kb) { oneAction(kb); calls.push({ m: "edit", mid, text, kb }); },
   async answerCallback(id, text) { calls.push({ m: "answer", id, text }); },
-  async say(text, nonce, kb, effect) { calls.push({ m: "say", text, nonce, kb, effect, mid: ++mid }); return mid; },
+  async say(text, nonce, kb, effect) { oneAction(kb); calls.push({ m: "say", text, nonce, kb, effect, mid: ++mid }); return mid; },
   async typing() { calls.push({ m: "typing" }); },
+  async draft() { calls.push({ m: "draft" }); },
 };
 const db = openDb(":memory:");
 let clock = 1_700_000_000_000;
@@ -110,6 +115,17 @@ test("destructive requests and refused commands are audited (no argument text)",
   expect(JSON.stringify(db.query("SELECT * FROM audit").all())).not.toContain("secretish");
 });
 
+test("/help groups every owner command once under a heading, with how buttons, answers and replies work", async () => {
+  const { COMMANDS } = await import("../src/commands");
+  await handleMessage(ctx, msg("/help"));
+  const t = says()[0].text;
+  for (const h of ["\u{1F5A5}\ufe0f Machines", "\u{1F4AC} Talk to machines", "\u{1F4DD} Notes", "\u{1F4DA} Playbook", "\u{1F4A1} Tips"]) expect(t).toContain(`\n${h}\n`);
+  for (const c of COMMANDS) if (c.command !== "help") expect(t.split("\n").filter((l: string) => l.startsWith(`/${c.command} `) || l === `/${c.command}`).length).toBe(1);
+  expect(t).not.toContain("/staged");
+  expect(t).toContain("Reply to a machine's message");
+  expect(t).toContain("Reply for the whole /ask conversation");
+});
+
 test("unknown command and plain text get help", async () => {
   await handleMessage(ctx, msg("/start"));
   await handleMessage(ctx, msg("hello"));
@@ -166,7 +182,7 @@ test("awaiting name: a bad name keeps waiting; any slash command cancels; it exp
   clock += 600_001;
   await handleMessage(ctx, msg("box3"));
   expect(says()[1].text).toContain("/invite");
-  expect(says()[1].kb[0][0].text).toBe("\u2795 Invite a machine"); // help with the menu, no invite
+  expect(says()[1].kb[0][0].text).toBe("\u2795 Invite a machine or teammate"); // help with the menu, no invite
 });
 
 test("awaiting name: R25 gates still apply (stranger, group, forwarded, stale messages are not taken as the name)", async () => {
@@ -228,7 +244,7 @@ test("join notice: Link buttons for unlinked active peers, already-linked shown,
   expect(calls.at(-1)).toMatchObject({ m: "answer", text: "unknown or expired" });
   await tap(`l:${n2}:d`, s.mid, OWNER, jc);
   const done = calls.filter((c) => c.m === "edit").at(-1);
-  expect(done.kb).toBeUndefined();
+  expect(done.kb).toEqual([[{ text: "\u2714\ufe0f Done", disabled: {} }]]);
   expect(isLinked(jdb, "jn", "jc")).toBe(false);
   expect(jdb.query("SELECT actor FROM audit WHERE action='link'").all()).toEqual([{ actor: "owner-tg" }]);
 });
@@ -245,7 +261,7 @@ test("join notice: Link with all links every peer listed in the notice (not late
   for (const n of ["ka", "kb", "kc"]) expect(isLinked(jdb, "kn", n)).toBe(true);
   expect(isLinked(jdb, "kn", "kz")).toBe(false);
   const e = calls.filter((c) => c.m === "edit").at(-1);
-  expect(e.kb).toBeUndefined();
+  expect(e.kb).toEqual([[{ text: "\u2714\ufe0f Done", disabled: {} }]]);
   expect(e.text).toContain("linked kn <-> kc");
   await tap(all, s.mid, OWNER, jc);
   expect(calls.at(-1)).toMatchObject({ m: "answer", text: "unknown or expired" });
@@ -281,7 +297,7 @@ test("join notice: at most 8 Link buttons, 'Link with these 8' links only those;
   clock += 600_001;
   await tap(s2.kb[0][0].callback_data, s2.mid, OWNER, jc);
   expect(isLinked(jdb, "m9", "m0")).toBe(false);
-  expect(calls.filter((c) => c.m === "edit").at(-1).kb).toBeUndefined();
+  expect(calls.filter((c) => c.m === "edit").at(-1).kb).toEqual([[{ text: "\u231B Expired", disabled: {} }]]);
 });
 
 const inChat = (data: string, message_id: number, chat: any = { id: OWNER, type: "private" }, from = OWNER, c = ctx) =>
@@ -297,7 +313,7 @@ test("/start, /help and plain text show the menu; a typing action precedes comma
   for (const s of says()) {
     expect(s.text).toStartWith("\u{1F44B} crosstalk hub");
     expect(s.text).toContain("/invite");
-    expect(s.kb.flat().map((b: any) => [b.text, b.style])).toEqual([["\u2795 Invite a machine", "primary"], ["\u{1F5A5}\ufe0f Machines", "primary"], ["\u{1F4DD} Notes", "primary"], ["\u2753 Help", "primary"], ["\u{1F4AC} Ask a machine", "primary"],
+    expect(s.kb.flat().map((b: any) => [b.text, b.style])).toEqual([["\u2795 Invite a machine or teammate", "primary"], ["\u{1F5A5}\ufe0f Machines", "primary"], ["\u{1F4DD} Notes", "primary"], ["\u2753 Help", "primary"], ["\u{1F4AC} Ask a machine", "primary"],
       ["\u{1F4DA} Standards", "primary"], ["\u{1F5F3}\ufe0f Candidates", "primary"]]);
     const nonce = /^b:([A-Za-z0-9_-]{22}):0$/.exec(s.kb[0][0].callback_data)![1];
     expect(s.kb.flat().map((b: any) => b.callback_data)).toEqual([0, 1, 2, 3, 4, 5, 6].map((i) => `b:${nonce}:${i}`));
@@ -334,8 +350,8 @@ test("menu buttons: owner only, on the very message in the owner's private chat,
   expect(says()[1].text).toMatch(/^(Latest notes:|no notes yet)/);
   const e2 = lastEdit(s.mid);
   await inChat(btn(e2.kb, "\u2753 Help"), s.mid);
-  expect(says()[2].kb[0][0].text).toBe("\u2795 Invite a machine");
-  await inChat(btn(lastEdit(s.mid).kb, "\u2795 Invite a machine"), s.mid);
+  expect(says()[2].kb[0][0].text).toBe("\u2795 Invite a machine or teammate");
+  await inChat(btn(lastEdit(s.mid).kb, "\u2795 Invite a machine or teammate"), s.mid);
   expect(says()[3].text).toContain("Name for the new machine?");
   await handleMessage(ctx, msg("menu2"));
   expect(lineOf(says()[4])).toEndWith(" menu2");
@@ -344,7 +360,7 @@ test("menu buttons: owner only, on the very message in the owner's private chat,
   clock += 600_001;
   await inChat(live, s.mid);
   expect(answers().at(-1)).toBe("expired; send the command again");
-  expect(lastEdit(s.mid)).toMatchObject({ text: s.text, kb: undefined });
+  expect(lastEdit(s.mid)).toMatchObject({ text: s.text, kb: [[{ text: "\u231B Expired", disabled: {} }]] });
   expect(says().length).toBe(5);
 });
 
@@ -361,7 +377,8 @@ test("/peers: status dots, Rotate/Link/Revoke for active machines only, single u
   const nonce = /^b:([A-Za-z0-9_-]{22}):0$/.exec(s.kb[0][0].callback_data)![1];
   expect(s.kb.map((r: any) => r.map((b: any) => [b.text, b.callback_data, b.style]))[1]).toEqual([
     ["\u{1F501} Rotate pa", `b:${nonce}:3`, "primary"], ["\u{1F517} Link pa", `b:${nonce}:4`, "success"], ["\u26D4 Revoke pa", `b:${nonce}:5`, "danger"]]);
-  expect(s.kb.length).toBe(3); // no buttons for the revoked machine
+  expect(s.kb.length).toBe(4); // no buttons for the revoked machine, then the invite button
+  expect(s.kb.at(-1)).toEqual([{ text: "\u2795 Invite a machine or teammate", callback_data: `b:${nonce}:9`, style: "primary" }]);
   // gates: stranger, other chat, other message, bad index
   await inChat(`b:${nonce}:5`, s.mid, undefined, 7, jc);
   await inChat(`b:${nonce}:5`, s.mid, { id: -100, type: "group" }, OWNER, jc);
@@ -406,12 +423,32 @@ test("/peers: status dots, Rotate/Link/Revoke for active machines only, single u
 test("/peers: at most 8 machines get buttons; no machines offers an Invite button", async () => {
   const { jdb, jc, jtok } = fresh();
   await handleMessage(jc, msg("/peers"));
-  expect(says()[0]).toMatchObject({ text: "No machines yet. Invite your first one:", kb: [[{ text: "\u2795 Invite a machine" }]] });
+  expect(says()[0]).toMatchObject({ text: "No machines yet. Invite your first one:", kb: [[{ text: "\u2795 Invite a machine or teammate" }]] });
   for (let i = 0; i < 10; i++) jtok(`q${i}`);
   await handleMessage(jc, msg("/peers"));
-  expect(says()[1].kb.length).toBe(8);
+  expect(says()[1].kb.length).toBe(9); // 8 machines, then the invite button
   expect(says()[1].text).toContain("2 more: use /rotate, /link or /revoke with a name");
   jdb.close();
+});
+
+test("Invite a machine or teammate (menu and /peers) runs the invite flow: name question, then the installer line on a Copy button; owner-only", async () => {
+  const { jc, jtok } = fresh();
+  jtok("ta");
+  for (const start of ["/start", "/peers"]) {
+    calls.length = 0;
+    await handleMessage(jc, msg(start));
+    const s = says()[0];
+    expect(s.kb.flat().filter((x: any) => x.text.includes("Invite")).length).toBe(1); // one invite button, not two
+    const b = btn(s.kb, "\u2795 Invite a machine or teammate");
+    await inChat(b, s.mid, undefined, 7, jc); // a stranger
+    await inChat(b, s.mid, { id: -100, type: "group" }, OWNER, jc);
+    expect(answers()).toEqual(["not allowed", "not allowed"]);
+    expect(says().length).toBe(1);
+    await inChat(b, s.mid, undefined, OWNER, jc);
+    expect(says()[1].text).toContain("Name for the new machine?");
+    await handleMessage(jc, msg(start === "/start" ? "mate1" : "mate2"));
+    expect(says()[2].kb[0][0]).toMatchObject({ text: "\u{1F4CB} Copy installer", copy_text: { text: expect.stringContaining(start === "/start" ? " mate1" : " mate2") } });
+  }
 });
 
 test("bare commands ask instead of printing usage: pickers for rotate/revoke/link, questions for the rest; answers keep their case only where it matters", async () => {
@@ -424,7 +461,7 @@ test("bare commands ask instead of printing usage: pickers for rotate/revoke/lin
   await inChat(s.kb[1][0].callback_data, s.mid, undefined, OWNER, jc);
   expect(lineOf(says()[1])).toEndWith(" bb");
   await handleMessage(jc, msg("ba")); // the tap ended the wait: plain text is help again
-  expect(says()[2].kb[0][0].text).toBe("\u2795 Invite a machine");
+  expect(says()[2].kb[0][0].text).toBe("\u2795 Invite a machine or teammate");
   await handleMessage(jc, msg("/revoke"));
   expect(says()[3].kb[0][0]).toMatchObject({ text: "\u26D4 ba", style: "danger" });
   await handleMessage(jc, msg("Ba")); // answered by name, lowercased: confirm flow
@@ -486,7 +523,7 @@ test("revoke requires confirm; confirm by owner executes; cancel and expired non
   expect(authenticate(db, t)).toBe("victim");
   // cancel consumes
   await tap(`x:${s.nonce}`, s.mid);
-  expect(calls.find((c) => c.m === "edit")).toMatchObject({ mid: s.mid, text: "Cancelled." });
+  expect(calls.find((c) => c.m === "edit")).toMatchObject({ mid: s.mid, text: "Cancelled.", kb: [[{ text: "\u2716\ufe0f Cancelled", disabled: {} }]] });
   await tap(`c:${s.nonce}`, s.mid);
   expect(calls.at(-1).text).toBe("unknown or expired");
   expect(authenticate(db, t)).toBe("victim");
@@ -496,11 +533,12 @@ test("revoke requires confirm; confirm by owner executes; cancel and expired non
   await tap(`c:${s.nonce}`, s.mid);
   expect(authenticate(db, t)).toBe("victim");
   expect(calls.find((c) => c.m === "edit").text).toContain("Expired");
+  expect(calls.find((c) => c.m === "edit").kb).toEqual([[{ text: "\u231B Expired", disabled: {} }]]);
   // owner confirm on the right message executes, once
   s = await ask();
   await tap(`c:${s.nonce}`, s.mid);
   expect(authenticate(db, t)).toBeNull();
-  expect(calls.find((c) => c.m === "edit")).toMatchObject({ mid: s.mid, text: "revoked victim" });
+  expect(calls.find((c) => c.m === "edit")).toMatchObject({ mid: s.mid, text: "revoked victim", kb: [[{ text: "\u2705 Confirmed", disabled: {} }]] });
   expect(db.query("SELECT actor FROM audit WHERE action='revoke' AND peer='victim'").get()).toEqual({ actor: "owner-tg" });
   await tap(`c:${s.nonce}`, s.mid);
   expect(calls.at(-1).text).toBe("unknown or expired");
@@ -675,8 +713,9 @@ test("setOwnerCommands scopes the command list to the owner's chat; say sends pl
   expect(sent[0].m).toBe("setMyCommands");
   expect(sent[0].b.scope).toEqual({ type: "chat", chat_id: OWNER });
   expect(sent[0].b.commands.map((c: any) => c.command)).toContain("revoke");
+  expect(sent[0].b.commands.map((c: any) => c.command)).not.toContain("staged"); // the batch card's Show buttons only
   expect(sent[1].b).toEqual({ chat_id: OWNER, ...NP, text: "hi", reply_markup: { inline_keyboard: [[
-    { text: "\u2705 Confirm", callback_data: "c:N", style: "danger" }, { text: "\u2716\ufe0f Cancel", callback_data: "x:N" }]] } });
+    { text: "\u2705 Confirm", callback_data: "c:N", style: "danger" }, { text: "\u2716\ufe0f Cancel", callback_data: "x:N", style: "primary" }]] } });
   expect(sent[2].b).toEqual({ chat_id: OWNER, ...NP, text: "plain" });
 });
 
@@ -729,6 +768,47 @@ test("a 400 on a styled keyboard or an effect is retried once without style and 
   await expect(api.say("plain400")).rejects.toThrow("http 400"); // nothing cosmetic to strip: no retry
   f.mockRestore();
   expect(sent.length).toBe(1);
+});
+
+test("a 400 on a keyboard with a disabled outcome button is retried once without it (the keyboard goes); other buttons stay", async () => {
+  const { fetchTelegram } = await import("../src/telegram");
+  const sent: any[] = [];
+  const f = spyOn(globalThis, "fetch").mockImplementation((async (u: any, init: any) => {
+    const b = JSON.parse(init.body);
+    sent.push({ m: String(u).split("/").at(-1), b });
+    if (JSON.stringify(b.reply_markup ?? {}).includes('"disabled"')) return Response.json({ ok: false }, { status: 400 });
+    return Response.json({ ok: true, result: { message_id: 80 } });
+  }) as any);
+  const api = fetchTelegram("T", OWNER);
+  await api.edit(5, "done", [[{ text: "\u2705 Allowed", disabled: {} }]]);
+  expect(sent.map((s) => s.m)).toEqual(["editMessageText", "editMessageText"]);
+  expect(sent[1].b).toEqual({ chat_id: OWNER, ...NP, message_id: 5, text: "done" }); // no reply_markup: Telegram removes the keyboard
+  sent.length = 0;
+  await api.edit(6, "mixed", [[{ text: "x", disabled: {} }, { text: "L", callback_data: "l:n:0", style: "success" }], [{ text: "y", disabled: {} }]]);
+  expect(sent[1].b.reply_markup).toEqual({ inline_keyboard: [[{ text: "L", callback_data: "l:n:0" }]] });
+  f.mockRestore();
+});
+
+test("the outcome button is display only: a confirm whose edit fails is still single use", async () => {
+  token("ed1");
+  await handleMessage(ctx, msg("/revoke ed1"));
+  const s = says()[0];
+  const err = spyOn(console, "error").mockImplementation(() => {});
+  const failing: BotCtx = { ...ctx, tg: { ...tg, async edit() { throw new Error("telegram editMessageText: http 400"); } } };
+  await tap(`x:${s.nonce}`, s.mid, OWNER, failing);
+  await tap(`c:${s.nonce}`, s.mid, OWNER, failing);
+  err.mockRestore();
+  expect(answers()).toEqual(["ok", "unknown or expired"]);
+  expect(db.query("SELECT revoked_at FROM peers WHERE name='ed1'").get()).toEqual({ revoked_at: null });
+});
+
+test("a confirmed command that no longer applies shows Not done, not Confirmed", async () => {
+  token("nd1");
+  await handleMessage(ctx, msg("/revoke nd1"));
+  const s = says()[0];
+  revoke(db, "nd1", clock); // revoked out of band (crossctl-admin) before the tap
+  await tap(`c:${s.nonce}`, s.mid);
+  expect(calls.find((c) => c.m === "edit").kb).toEqual([[{ text: "\u26A0\ufe0f Not done", disabled: {} }]]);
 });
 
 test("link and confirm taps also need the owner's private chat", async () => {
@@ -860,6 +940,12 @@ test("restart persistence: confirm, menu, link buttons and the awaited answer su
   d2.close();
 });
 
+test("the fake Telegram refuses a button with no action or two", () => {
+  expect(() => oneAction([[{ text: "x" }]])).toThrow("not exactly one action");
+  expect(() => oneAction([[{ text: "x", callback_data: "a", disabled: {} }]])).toThrow("not exactly one action");
+  expect(() => oneAction([[{ text: "x", disabled: {} }, { text: "y", copy_text: { text: "z" } }]])).not.toThrow();
+});
+
 test("purge drops expired bot state from kv, keeps live state and other keys", async () => {
   const { purge } = await import("../src/messages");
   await handleMessage(ctx, msg("/start"));
@@ -869,6 +955,35 @@ test("purge drops expired bot state from kv, keeps live state and other keys", a
   expect(keys()).toBeGreaterThan(0);
   purge(db, clock + 600_001);
   expect(keys()).toBe(0);
+});
+
+test("/ask to an online machine shows a Thinking draft after the Sent notice (sendMessageDraft); offline, a reply or a failed draft send none or change nothing", async () => {
+  const { jdb, jc, jtok } = fresh();
+  jtok("on"); jtok("off");
+  await handleMessage(jc, msg("/ask on run it"));
+  expect(calls.filter((c) => c.m !== "typing").map((c) => c.m)).toEqual(["say", "draft"]);
+  calls.length = 0;
+  await handleMessage(jc, msg("/ask off run it"));
+  expect(calls.some((c) => c.m === "draft")).toBe(false);
+  const failing: BotCtx = { ...jc, tg: { ...tg, async draft() { throw new Error("telegram sendMessageDraft: http 400"); } } };
+  await handleMessage(failing, msg("/ask on again"));
+  expect(fromHub(jdb, "on").length).toBe(2);
+  expect(says().at(-1).text).toStartWith("\u{1F4E8} Sent to on.");
+});
+
+test("draft: sendMessageDraft with empty text (Telegram's Thinking placeholder), a non-zero draft id, the owner's chat only", async () => {
+  const { fetchTelegram } = await import("../src/telegram");
+  const sent: any[] = [];
+  const f = spyOn(globalThis, "fetch").mockImplementation((async (u: any, init: any) => {
+    sent.push({ m: String(u).split("/").at(-1), b: JSON.parse(init.body) });
+    return Response.json({ ok: true, result: true });
+  }) as any);
+  await fetchTelegram("T", OWNER).draft!();
+  f.mockRestore();
+  expect(sent.length).toBe(1);
+  expect(sent[0].m).toBe("sendMessageDraft");
+  expect(sent[0].b).toEqual({ chat_id: OWNER, draft_id: expect.any(Number), text: "" });
+  expect(Number.isSafeInteger(sent[0].b.draft_id) && sent[0].b.draft_id > 0).toBe(true);
 });
 
 const fromHub = (d: any, peer: string) => d.query("SELECT thread_id t, turn, body FROM messages WHERE from_peer='hub' AND to_peer=? ORDER BY rowid").all(peer) as any[];
@@ -1004,7 +1119,7 @@ test("/candidates sends one card per candidate with Approve, Reject and View dif
   }
 });
 
-test("Approve tap promotes; the re-armed Approve then answers already the standard", async () => {
+test("Approve tap promotes; the card's Approve and Reject turn disabled, View diff keeps working at its index", async () => {
   const { jdb, jc, ins } = pbdb();
   const std = ins({ tier: "standard" });
   const c = ins({ parent: std, why: "x" });
@@ -1013,8 +1128,15 @@ test("Approve tap promotes; the re-armed Approve then answers already the standa
   await inChat(btn(card.kb, "\u2705 Approve"), card.mid, undefined, OWNER, jc);
   expect(says()[1].text).toBe(`note ${c} is now the standard for backend/auth (replaces #${std})`);
   expect(jdb.query("SELECT actor FROM audit WHERE action='promote_standard'").get()).toEqual({ actor: "owner-tg" });
-  await inChat(btn(lastEdit(card.mid).kb, "\u2705 Approve"), card.mid, undefined, OWNER, jc);
-  expect(says()[2].text).toBe(`note ${c} is already the standard for backend/auth`);
+  const e = lastEdit(card.mid);
+  const n = /^b:([A-Za-z0-9_-]{22}):2$/.exec(e.kb[0][2].callback_data)![1];
+  expect(e.kb).toEqual([[{ text: "\u2705 Approve", disabled: {} }, { text: "\u26D4 Reject", disabled: {} }, { text: "\u{1F50D} View diff", callback_data: `b:${n}:2`, style: "primary" }]]);
+  await inChat(`b:${n}:0`, card.mid, undefined, OWNER, jc); // even a forged tap on the disabled slot runs nothing
+  expect(answers().at(-1)).toBe("already done");
+  expect(says().length).toBe(2);
+  await inChat(`b:${n}:2`, card.mid, undefined, OWNER, jc);
+  expect(says()[2].text).toStartWith(`diff #${std} \u2192 #${c}`);
+  expect(lastEdit(card.mid).kb[0][0]).toEqual({ text: "\u2705 Approve", disabled: {} }); // stays disabled on re-arm
 });
 
 test("Approve on a stale card is refused after another approval", async () => {
@@ -1027,6 +1149,14 @@ test("Approve on a stale card is refused after another approval", async () => {
   await inChat(btn(two.kb, "\u2705 Approve"), two.mid, undefined, OWNER, jc);
   expect(says()[3].text).toContain("changed (now #");
   expect((jdb.query("SELECT count(*) c FROM notes WHERE tier='standard'").get() as any).c).toBe(1);
+  // refused: the card stays usable under a fresh nonce, so the owner can retry (Reject here); the tapped nonce is spent
+  const e = lastEdit(two.mid);
+  expect(e.kb[0].map((x: any) => [x.text, x.style, !!x.callback_data])).toEqual([["\u2705 Approve", "success", true], ["\u26D4 Reject", "danger", true], ["\u{1F50D} View diff", "primary", true]]);
+  await inChat(btn(two.kb, "\u2705 Approve"), two.mid, undefined, OWNER, jc);
+  expect(answers().at(-1)).toBe("unknown or expired");
+  await inChat(btn(e.kb, "\u26D4 Reject"), two.mid, undefined, OWNER, jc);
+  expect(says().at(-1).text).toMatch(/^rejected note \d+$/);
+  expect(lastEdit(two.mid).kb[0].slice(0, 2)).toEqual([{ text: "\u2705 Approve", disabled: {} }, { text: "\u26D4 Reject", disabled: {} }]);
 });
 
 test("Reject and View diff taps", async () => {

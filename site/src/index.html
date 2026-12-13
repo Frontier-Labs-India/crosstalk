@@ -60,6 +60,15 @@
   <p class="oss">Open source under <a href="{{LICENSE_URL}}">Apache-2.0</a>. Free to run, read and change.</p>
 </section>
 
+<figure class="rec wrap" aria-labelledby="rec-cap">
+  <video controls muted playsinline preload="none" poster="/assets/demo/demo-poster.webp" width="956" height="986"
+         aria-label="Screen recording: two Claude Code sessions in local mode. web asks api how /v2/orders paginates and api answers from its own code; then api asks its own user before it runs a script that resets its dev database.">
+    <source src="/assets/demo/demo.webm" type="video/webm">
+    <source src="/assets/demo/demo.mp4" type="video/mp4">
+  </video>
+  <figcaption id="rec-cap"><span>A real recording, no sound: two <code>claudex</code> sessions on one machine in local mode (crosstalk 0.4.3). The approval is Claude Code's own prompt in the terminal; local mode has no Telegram. Pauses over 2 s are shortened.</span></figcaption>
+</figure>
+
 <figure class="scene demo wrap" data-scene aria-labelledby="demo-cap">
   <div class="panes">
     <div class="term a" role="group" aria-label="Session on laptop">
@@ -83,7 +92,7 @@
 <span class="ln d sub" data-at="6200">⎿ delivered</span></pre>
     </div>
   </div>
-  <figcaption id="demo-cap"><span>A session on a laptop asks a session on a server. The server's session looks at its own logs and replies in the same thread.</span><button type="button" class="replay" hidden>Replay</button></figcaption>
+  <figcaption id="demo-cap"><span>An illustration across two machines on your own hub: a session on a laptop asks a session on a server, which looks at its own logs and replies in the same thread.</span><button type="button" class="replay" hidden>Replay</button></figcaption>
 </figure>
 
 <section id="how" class="how wrap" aria-labelledby="how-title">

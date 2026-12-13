@@ -1,6 +1,7 @@
 // A small markdown converter for site/docs/*.md, enough for the docs and nothing more: front matter (key: value lines
 // between --- fences), ## and ### headings with ids, paragraphs, flat - and 1. lists, pipe tables, fenced code (with a
-// Copy button), > [!NOTE] / [!TIP] / [!WARNING] callouts, and inline `code`, **bold**, *italic* and [links](url).
+// Copy button), > [!NOTE] / [!TIP] / [!WARNING] callouts, and inline `code`, **bold**, *italic*, [links](url) and
+// ![images](/same-site/path WxH).
 // Anything else is text, escaped. Returns the HTML plus the parts build.mjs turns into the table of contents and JSON-LD.
 
 export const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -11,6 +12,8 @@ export function inline(s) {
   const codes = [];
   s = s.replace(/`([^`]+)`/g, (_, c) => `\u0000${codes.push(c) - 1}\u0000`);
   s = esc(s)
+    // ![alt](/local/path WxH): a same-site image with its size, so it cannot shift the layout
+    .replace(/!\[([^\]]*)\]\((\/[^)\s]+) (\d+)x(\d+)\)/g, '<img src="$2" alt="$1" width="$3" height="$4">')
     .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, t, u) => { if (!/^(https?:\/\/|\/|#)/.test(u)) throw new Error(`link scheme not allowed: ${u}`); return `<a href="${u}">${t}</a>`; })
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
     .replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\w)/g, "$1<em>$2</em>");

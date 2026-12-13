@@ -13,7 +13,7 @@ This guide sets up **local mode**: a small hub on `127.0.0.1` that only this mac
 ## What you need
 
 - Linux or macOS, or Windows through WSL. Local mode is tested on Linux; on macOS it is written but not yet tested.
-- Claude Code, installed and signed in, with `claude` on your PATH. The README lists Claude Code 2.1.80 or later.
+- Claude Code, installed and signed in, with `claude` on your PATH. The README lists Claude Code 2.1.81 or later.
 - `curl`. The installer adds [Bun](https://bun.sh) if it is missing.
 - Two project directories that you own, for example `~/code/api` and `~/code/web`. Not `/`, `/tmp` or another user's directory.
 

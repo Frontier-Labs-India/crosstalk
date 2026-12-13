@@ -1,15 +1,16 @@
-import { arm, armed, handleCallback, newNonce, previewOf, store, EFFECT_PARTY, EFFECT_THUMBS, BTN_TTL_MS, type Callback, type Keyboard, type TelegramApi } from "./approvals";
+import { arm, armed, handleCallback, newNonce, outcome, previewOf, store, EFFECT_PARTY, EFFECT_THUMBS, BTN_TTL_MS, type Callback, type Keyboard, type TelegramApi } from "./approvals";
 import { audit, kvGet, kvSet, type Db } from "./db";
 import { digest } from "./playbook";
 import type { Conns } from "./server";
-import { askFor, askSent, COMMANDS, isCommand, runCommand, type Button, type PeerRow } from "./commands";
+import { askFor, askSent, COMMANDS, isCommand, runCommand, usage, type Button, type PeerRow } from "./commands";
 import { ackAsk, ASK_OPEN_MS, ownerAsk, pushUndelivered } from "./messages";
 import { isLinked } from "./auth";
 import { CLOSE_REVOKED } from "../../protocol/frames";
 
 export { EFFECT_PARTY, EFFECT_THUMBS };
-// say: plain text to the owner's chat (no parse_mode). typing: best-effort "typing…" chat action.
-export interface BotApi extends TelegramApi { say(text: string, confirmNonce?: string, kb?: Keyboard, effect?: string): Promise<number>; typing?(): Promise<void>; }
+// say: plain text to the owner's chat (no parse_mode). typing: best-effort "typing…" chat action. draft: best-effort
+// sendMessageDraft with empty text, Telegram's own "Thinking…" placeholder (a 30 s preview, gone once the bot sends).
+export interface BotApi extends TelegramApi { say(text: string, confirmNonce?: string, kb?: Keyboard, effect?: string): Promise<number>; typing?(): Promise<void>; draft?(): Promise<void>; }
 
 // Never put the URL (which contains the token) in an error or log line.
 // Every call is bounded so a hung request cannot stall approvals or the poll loop.
@@ -27,11 +28,14 @@ async function call(token: string, method: string, body: unknown, signal: AbortS
   return j.result;
 }
 
-// Styles and effects are cosmetic: a 400 on a message carrying either is retried once without both, so an approval,
-// invite or confirm is never lost to them. Anything else is not retried (no double send).
-const plain = (b: any) => ({ ...b, message_effect_id: undefined,
-  reply_markup: b.reply_markup && { inline_keyboard: b.reply_markup.inline_keyboard.map((r: any[]) => r.map(({ style, ...x }) => x)) } });
-const cosmetic = (b: any) => b.message_effect_id !== undefined || JSON.stringify(b.reply_markup ?? {}).includes('"style"');
+// Styles, effects and disabled outcome buttons are cosmetic: a 400 on a message carrying any is retried once without them
+// (disabled buttons dropped, emptied rows dropped, no reply_markup if nothing is left, which removes an edited message's
+// keyboard), so an approval, invite or confirm is never lost to them. Anything else is not retried (no double send).
+const plain = (b: any) => {
+  const kb = b.reply_markup?.inline_keyboard.map((r: any[]) => r.filter((x) => !x.disabled).map(({ style, ...x }) => x)).filter((r: any[]) => r.length);
+  return { ...b, message_effect_id: undefined, reply_markup: kb?.length ? { inline_keyboard: kb } : undefined };
+};
+const cosmetic = (b: any) => b.message_effect_id !== undefined || !!b.reply_markup?.inline_keyboard.flat().some((x: any) => x.style || x.disabled);
 // R25: never a link preview, so Telegram never fetches a URL a peer chose.
 const NO_PREVIEW = { link_preview_options: { is_disabled: true } };
 const send400 = (token: string, method: string, body: any) =>
@@ -41,7 +45,7 @@ export function fetchTelegram(token: string, ownerId: number): BotApi {
   return {
     async say(text, nonce, kb, effect) {
       // Every confirm guards a destructive action, so Confirm is red.
-      if (nonce) kb = [[{ text: "\u2705 Confirm", callback_data: `c:${nonce}`, style: "danger" }, { text: "\u2716\ufe0f Cancel", callback_data: `x:${nonce}` }]];
+      if (nonce) kb = [[{ text: "\u2705 Confirm", callback_data: `c:${nonce}`, style: "danger" }, { text: "\u2716\ufe0f Cancel", callback_data: `x:${nonce}`, style: "primary" }]];
       const r = await send400(token, "sendMessage", { chat_id: ownerId, ...NO_PREVIEW, text, ...(kb && { reply_markup: { inline_keyboard: kb } }), ...(effect && { message_effect_id: effect }) });
       return r.message_id as number;
     },
@@ -53,6 +57,8 @@ export function fetchTelegram(token: string, ownerId: number): BotApi {
       return r.message_id as number;
     },
     async typing() { await call(token, "sendChatAction", { chat_id: ownerId, action: "typing" }); },
+    // Never carries text: the draft method has no link_preview_options, so peer text stays on sendMessage (R25).
+    async draft() { await call(token, "sendMessageDraft", { chat_id: ownerId, draft_id: 1 + Math.floor(Math.random() * 2 ** 31), text: "" }); },
     async edit(messageId, text, kb) {
       await send400(token, "editMessageText", { chat_id: ownerId, ...NO_PREVIEW, message_id: messageId, text, ...(kb && { reply_markup: { inline_keyboard: kb } }) });
     },
@@ -129,13 +135,27 @@ const awaiting = store<Wait>("await");
 const TWO_ARGS = ["link", "unlink", "visibility", "note_visibility", "promote", "slot", "slot_rename"];
 const ASK_TAIL = "\nSend it as a message, or any /command to cancel.";
 const copyKb = (line: string): Keyboard => [[{ text: "\u{1F4CB} Copy installer", copy_text: { text: line }, style: "success" }]];
+// The invite flow (name question, then the installer line on a Copy button, to run or forward to a teammate); first on
+// the menu, last on /peers so the machine buttons keep their indices.
+const INVITE: Btn = { text: "\u2795 Invite a machine or teammate", act: "invite", style: "primary" };
 const MENU: Btn[][] = [
-  [{ text: "\u2795 Invite a machine", act: "invite", style: "primary" }, { text: "\u{1F5A5}\ufe0f Machines", act: "peers", style: "primary" }],
+  [INVITE, { text: "\u{1F5A5}\ufe0f Machines", act: "peers", style: "primary" }],
   [{ text: "\u{1F4DD} Notes", act: "notes", style: "primary" }, { text: "\u2753 Help", act: "help", style: "primary" }],
   [{ text: "\u{1F4AC} Ask a machine", act: "ask", style: "primary" }],
   [{ text: "\u{1F4DA} Standards", act: "standards", style: "primary" }, { text: "\u{1F5F3}\ufe0f Candidates", act: "candidates", style: "primary" }],
 ];
-const HELLO = "\u{1F44B} crosstalk hub. Tap a button, or send a command:\n\n";
+const HELLO = "\u{1F44B} crosstalk hub. Tap a button, or send a command:\n";
+// /start and /help on Telegram: the commands by topic (usage lines from the command table), then how the bot behaves.
+const HELP_GROUPS: [string, string[]][] = [
+  ["\u{1F5A5}\ufe0f Machines", ["invite", "peers", "rotate", "link", "unlink", "visibility", "revoke"]],
+  ["\u{1F4AC} Talk to machines", ["ask", "announce", "resume"]],
+  ["\u{1F4DD} Notes", ["notes", "note_visibility", "unpublish"]],
+  ["\u{1F4DA} Playbook", ["standards", "candidates", "show", "diff", "promote", "reject", "deprecate", "slot", "slot_rename", "digest"]],
+];
+const TG_HELP = HELP_GROUPS.map(([h, cs]) => `\n${h}\n${cs.map(usage).join("\n")}`).join("\n") +
+  "\n\n\u{1F4A1} Tips\nA command without its arguments asks for them (with machine buttons where it can).\n" +
+  "Reply to a machine's message to continue an /ask conversation.\nRevoke, unlink, deprecate and unpublish ask you to confirm.\n" +
+  "Buttons work only for you, in this chat: menus for 10 minutes, Confirm for 2, Allow/Deny for 30, an /ask message's Reply for the whole /ask conversation. A tapped approval or confirm shows its outcome.";
 // Installer messages wait for their machine: the "waiting" line turns into "joined" on enroll (peer -> message).
 const joining = store<{ mid: number; text: string; expires: number }>("join");
 const waitLine = (peer: string, rotate: boolean) => `\u23F3 Waiting for ${peer} to ${rotate ? "rejoin" : "join"}\u2026`;
@@ -180,7 +200,8 @@ export async function handleMessage(ctx: BotCtx, m: any): Promise<void> {
 }
 
 // Runs an owner command for a message or a button tap and replies. Every path ends the wait for an answer.
-async function command(ctx: BotCtx, cmd: string, args: string[], answer?: Wait): Promise<void> {
+// Resolves to the command's exit code where a refusal is replied as plain text (a refused promote or reject), else undefined.
+async function command(ctx: BotCtx, cmd: string, args: string[], answer?: Wait): Promise<number | undefined> {
   const { db, ownerId, tg } = ctx;
   const t = ctx.now();
   awaiting.delete(db, ownerId);
@@ -214,10 +235,10 @@ async function command(ctx: BotCtx, cmd: string, args: string[], answer?: Wait):
     const mid = await tg.say(text, undefined, copyKb(r.copy));
     return joining.set(db, peer, { mid, text, expires: t + ASK_TTL_MS });
   }
-  if (cmd === "help" || !isCommand(cmd)) return void await sayButtons(ctx, cap(HELLO + r.text), MENU);
+  if (cmd === "help" || !isCommand(cmd)) return void await sayButtons(ctx, cap(HELLO + TG_HELP), MENU);
   // Cards (candidates, standards, show): only the cards are sent, each split if long, buttons on its last part.
   if (r.cards) { for (const c of r.cards) await sayLong(ctx, c.text, c.buttons); return; }
-  if (!r.confirm) return void await sayLong(ctx, r.text, []);
+  if (!r.confirm) { await sayLong(ctx, r.text, []); return r.exit; }
   const nonce = newNonce();
   const mid = await tg.say(cap(r.text), nonce);
   pending.set(db, nonce, { ...r.confirm, mid, expires: t + CONFIRM_TTL_MS });
@@ -293,7 +314,7 @@ export async function maybeDigest(ctx: BotCtx): Promise<void> {
 
 // /peers: status dots and, for up to 8 active machines, Rotate / Link / Revoke.
 async function peersView(ctx: BotCtx, rows: PeerRow[]): Promise<void> {
-  if (!rows.length) return void await sayButtons(ctx, "No machines yet. Invite your first one:", [[MENU[0]![0]!]]);
+  if (!rows.length) return void await sayButtons(ctx, "No machines yet. Invite your first one:", [[INVITE]]);
   const lines = rows.map((p) => `${p.revoked ? "\u{1F534}" : p.online ? "\u{1F7E2}" : "\u26AA"} ${p.name}${p.revoked ? " (revoked)" : ""} \u00B7 links: ${p.links?.replaceAll(",", ", ") ?? "none"} \u00B7 notes: ${p.mv}`);
   const active = rows.filter((p) => !p.revoked && p.name !== "hub").map((p) => p.name);
   if (active.length > BTN_MAX) lines.push(`${active.length - BTN_MAX} more: use /rotate, /link or /revoke with a name`);
@@ -301,7 +322,7 @@ async function peersView(ctx: BotCtx, rows: PeerRow[]): Promise<void> {
     active.slice(0, BTN_MAX).map((p) => [
       { text: `\u{1F501} Rotate ${p}`, act: `rotate ${p}`, style: "primary" },
       { text: `\u{1F517} Link ${p}`, act: `pick ${p}`, style: "success" },
-      { text: `\u26D4 Revoke ${p}`, act: `revoke ${p}`, style: "danger" }]));
+      { text: `\u26D4 Revoke ${p}`, act: `revoke ${p}`, style: "danger" }]).concat([[INVITE]]));
 }
 
 async function buttonTap(ctx: BotCtx, cb: Callback): Promise<void> {
@@ -315,6 +336,7 @@ async function buttonTap(ctx: BotCtx, cb: Callback): Promise<void> {
     audit(db, t, null, "tg_callback_stale", `button msg=${cb.message?.message_id}`);
     return tg.answerCallback(cb.id, "stale button");
   }
+  if (btn.disabled) return tg.answerCallback(cb.id, "already done");
   // keep: read-only buttons on another keyboard (the Show buttons of a batch approval): never re-armed or edited, so
   // the message keeps its Allow/Deny; still owner-only and bound to that message.
   if (s.keep) {
@@ -325,18 +347,33 @@ async function buttonTap(ctx: BotCtx, cb: Callback): Promise<void> {
     armed.set(db, m[1]!, { ...s, used: [...(s.used ?? []), i] });
     await tg.answerCallback(cb.id, "ok");
     const [cmd, ...args] = btn.act.split(" ");
-    return command(ctx, cmd!, args);
+    return void await command(ctx, cmd!, args);
   }
   armed.delete(db, m[1]!); // single use
   if (t > s.expires) {
-    try { await tg.edit(s.mid, s.text); } catch (e) { console.error("tg edit:", (e as Error).message); } // drop the dead buttons
+    try { await tg.edit(s.mid, s.text, outcome("\u231B Expired")); } catch (e) { console.error("tg edit:", (e as Error).message); } // drop the dead buttons
     return tg.answerCallback(cb.id, "expired; send the command again");
   }
-  const v = arm(ctx, s.text, s.rows, s.ttl); // re-arm under a fresh nonce
-  v.save?.(s.mid);
-  try { await tg.edit(s.mid, s.text, v.kb); } catch (e) { console.error("tg edit:", (e as Error).message); }
-  await tg.answerCallback(cb.id, "ok");
   const [cmd, ...args] = btn.act.split(" ");
+  const rearm = async (rows: Btn[][]) => { // under a fresh nonce
+    const v = arm(ctx, s.text, rows, s.ttl);
+    v.save?.(s.mid);
+    try { await tg.edit(s.mid, s.text, v.kb); } catch (e) { console.error("tg edit:", (e as Error).message); }
+  };
+  // A candidate card's Approve or Reject settles it. The tapped nonce is already spent; the card is re-armed only after
+  // the command ran: done, Approve and Reject turn disabled (View diff stays); refused (or failed), the card comes back
+  // as it was, so the owner can retry. The command re-validates either way.
+  const settles = (a: string) => /^(promote|reject) /.test(a);
+  if (settles(btn.act)) {
+    await tg.answerCallback(cb.id, "ok");
+    let exit: number | undefined = 1;
+    try { exit = await command(ctx, cmd!, args); } finally {
+      await rearm(exit ? s.rows : s.rows.map((r) => r.map((b) => (settles(b.act) ? { ...b, disabled: true } : b))));
+    }
+    return;
+  }
+  await rearm(s.rows);
+  await tg.answerCallback(cb.id, "ok");
   if (cmd === "pick") { awaiting.delete(db, ctx.ownerId); return linkPicker(ctx, args[0]!, `\u{1F517} Link ${args[0]} with\u2026`); }
   if (cmd === "reply") { // args: thread, peer
     awaiting.set(db, ctx.ownerId, { cmd: "thread", args, expires: t + ASK_TTL_MS });
@@ -418,7 +455,9 @@ async function linkTap(ctx: BotCtx, cb: Callback): Promise<void> {
     v = joinView(ctx, s);
   }
   v.save?.(s.mid);
-  try { await tg.edit(s.mid, v.text, v.kb); } catch (e) { console.error("tg edit:", (e as Error).message); }
+  // Nothing left to tap (Done, Link with all, the last link, expiry): the keyboard becomes its outcome.
+  const kb = v.kb ?? outcome(t > s.expires ? "\u231B Expired" : "\u2714\ufe0f Done");
+  try { await tg.edit(s.mid, v.text, kb); } catch (e) { console.error("tg edit:", (e as Error).message); }
   await tg.answerCallback(cb.id, "ok");
 }
 
@@ -431,10 +470,13 @@ function nameAndText(s: string, lower = false): string[] {
   const i = s.search(/\s/), name = i < 0 ? s : s.slice(0, i);
   return [lower ? name.toLowerCase() : name, i < 0 ? "" : s.slice(i).trim()].filter(Boolean);
 }
+// A peer's reply arrives whole over its socket (there is nothing to stream), so for an online machine the bot only shows
+// Telegram's "Thinking…" draft under the Sent notice; fire and forget, any failure ignored.
 async function askSaid(ctx: BotCtx, thread: string, peer: string, text: string): Promise<void> {
   try { pushUndelivered(ctx); } catch (e) { console.error("push:", (e as Error).message); } // now, not at the next 10 s tick
   const mid = await ctx.tg.say(text);
   asks.set(ctx.db, mid, { thread, peer, expires: ctx.now() + ASK_CONV_MS });
+  if (ctx.conns.get(peer)) ctx.tg.draft?.().catch(() => {});
 }
 async function askMore(ctx: BotCtx, thread: string, peer: string, text: string): Promise<void> {
   awaiting.delete(ctx.db, ctx.ownerId);
@@ -483,16 +525,18 @@ export async function handleBotCallback(ctx: BotCtx, cb: Callback): Promise<void
     return tg.answerCallback(cb.id, "stale button");
   }
   pending.delete(db, m[2]!); // single use
-  let text: string;
+  let text: string, label = "\u2705 Confirmed";
   if (t > p.expires || m[1] === "x") {
     const what = t > p.expires ? "expired" : "cancelled";
     audit(db, t, null, "tg_confirm", `${what} ${p.action}`, "owner-tg");
     text = what === "expired" ? "Expired; nothing was done." : "Cancelled.";
+    label = what === "expired" ? "\u231B Expired" : "\u2716\ufe0f Cancelled";
   } else {
     const r = runCommand(db, t, p.action, p.args, { actor: "owner-tg", confirmed: true }); // re-validates current state
     text = r.text;
+    if (r.exit) label = "\u26A0\ufe0f Not done";
     if (p.action === "revoke" && !r.exit) ctx.conns.get(p.args[0]!)?.close(CLOSE_REVOKED, "revoked");
   }
-  try { await tg.edit(p.mid, cap(text)); } catch (e) { console.error("tg edit:", (e as Error).message); }
+  try { await tg.edit(p.mid, cap(text), outcome(label)); } catch (e) { console.error("tg edit:", (e as Error).message); }
   await tg.answerCallback(cb.id, "ok");
 }

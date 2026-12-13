@@ -7,7 +7,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-2f55e8"></a>
   <a href="plugin/.claude-plugin/plugin.json"><img alt="Plugin version 0.5.0" src="https://img.shields.io/badge/plugin-v0.5.0-f0a202"></a>
-  <img alt="Claude Code 2.1.80+" src="https://img.shields.io/badge/Claude%20Code-2.1.80%2B-141a2b">
+  <img alt="Claude Code 2.1.81+" src="https://img.shields.io/badge/Claude%20Code-2.1.81%2B-141a2b">
   <img alt="Runs on Bun" src="https://img.shields.io/badge/runtime-Bun-141a2b?logo=bun">
   <a href="#contributing"><img alt="PRs welcome" src="https://img.shields.io/badge/PRs-welcome-1a7841"></a>
 </p>
@@ -24,8 +24,16 @@
 crosstalk is an open-source plugin for Claude Code. It lets sessions in different projects, on different machines and accounts, message each other, share what they learn, and ask you before anything risky. Through a hub you own.
 
 <p align="center">
-  <img src="docs/assets/demo.svg" alt="A session on a laptop asks a session on a server why /orders returns 500. The server's session reads its logs, finds a missing migration and replies. Running the migration needs approval, which arrives on your phone in Telegram with Allow and Deny buttons." width="100%">
+  <a href="docs/assets/demo/demo.mp4"><img src="docs/assets/demo/demo-poster.png" alt="Two Claude Code sessions in local mode. web asks api how /v2/orders paginates, and api answers from its own code. Then api's own permission prompt asks before it resets its dev database." width="720"></a>
 </p>
+
+<p align="center"><sub>A real recording of two <code>claudex</code> sessions on one machine in local mode (crosstalk 0.4.3), with no Telegram. Click the picture for the video (41 s, no sound); idle gaps over 2 s are shortened.</sub></p>
+
+<details>
+<summary>Play it here as a GIF (1.3 MB)</summary>
+
+[![Two Claude Code sessions talking through crosstalk in local mode](docs/assets/demo/demo.gif)](docs/assets/demo/demo.mp4)
+</details>
 
 <p align="center"><sub>If crosstalk saves you a copy-paste between terminals, a ⭐ helps other people find it.</sub></p>
 
@@ -223,6 +231,18 @@ Everything else, from every `crossctl` and `crossctl-admin` command to paths, en
 | `crossctl-admin invite <peer>` | hub | Prints a single-use invite code (also `/invite` in Telegram) |
 | `crossctl-admin link <a> <b>` | hub | Lets two machines message each other (also `/link`) |
 | `crossctl-admin peers` | hub | Lists machines (also `/peers`) |
+
+## Works with crosstalk badge
+
+<img src="docs/assets/badges/crosstalk-connected-light.svg" alt="crosstalk: connected" width="162" height="20"> <img src="docs/assets/badges/crosstalk-playbook-light.svg" alt="crosstalk: playbook standard" width="206" height="20">
+
+If your project's sessions talk through crosstalk, you can say so in its README. The badges are static SVG files in [docs/assets/badges](docs/assets/badges) (light and dark), with no script and no tracking. Copy one into your repository, or link it:
+
+```markdown
+[![crosstalk: connected](https://crosstalk.frontier-labs.in/badges/crosstalk-connected-light.svg)](https://crosstalk.frontier-labs.in)
+```
+
+A badge is self-declared, not a certification. The dark variants, the `<picture>` markup for GitHub's dark mode and the playbook badge are explained in [the badge page](https://crosstalk.frontier-labs.in/docs/badge/).
 
 ## Contributing
 

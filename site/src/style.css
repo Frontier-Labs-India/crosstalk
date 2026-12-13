@@ -34,6 +34,9 @@
 .ln.hl{color:var(--term-b)}
 
 /* hero demo */
+.rec{margin-top:1rem;margin-bottom:var(--sec);display:grid;justify-items:center}
+.rec video{display:block;width:min(100%,760px);height:auto;aspect-ratio:956/986;background:var(--term);border-radius:14px;box-shadow:0 1px 0 var(--rule),0 18px 40px -24px rgb(0 0 0/.45)}
+.rec figcaption{max-width:760px}
 .demo{margin-top:1rem;margin-bottom:var(--sec)}
 .panes{display:grid;grid-template-columns:1fr minmax(96px,11%) 1fr;align-items:center}
 .panes .term{align-self:stretch}

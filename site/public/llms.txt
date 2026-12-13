@@ -29,6 +29,7 @@
 - [crosstalk vs copy-pasting between terminals](https://crosstalk.frontier-labs.in/docs/vs-copy-paste/): When copying errors and answers between Claude Code terminals is fine, and when letting the sessions message each other through crosstalk saves time.
 - [crosstalk vs Claude Code subagents and agent teams](https://crosstalk.frontier-labs.in/docs/vs-subagents/): How crosstalk differs from Claude Code subagents, agent teams and cross-session messaging, and when each one is the right tool.
 - [crosstalk vs a shared MCP server](https://crosstalk.frontier-labs.in/docs/vs-shared-mcp/): A shared MCP server gives sessions common tools and data. crosstalk adds messages that wake a session, linked scopes, notes and phone approvals.
+- [Works with crosstalk badge](https://crosstalk.frontier-labs.in/docs/badge/): Static SVG badges a project can add to its README to say it uses crosstalk: connected, or playbook standard. Light and dark, no tracking.
 
 ## Optional
 

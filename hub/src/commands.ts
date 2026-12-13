@@ -21,7 +21,8 @@ export type Result = {
   cards?: { text: string; buttons: Button[][] }[];
 };
 // act: a command line the bot runs on a tap (through its armed b: buttons).
-export type Button = { text: string; act: string; style?: "success" | "danger" | "primary" };
+// disabled: shown greyed out with no callback data (a candidate card's Approve/Reject once one was tapped).
+export type Button = { text: string; act: string; style?: "success" | "danger" | "primary"; disabled?: boolean };
 export type PeerRow = { name: string; online: boolean; revoked: boolean; mv: string; links: string | null };
 export type Opts = { actor?: "owner-cli" | "owner-tg"; confirmed?: boolean; online?: (peer: string) => boolean };
 
@@ -63,7 +64,9 @@ const SPEC: Record<string, { n: number; usage: string; description: string; peer
     ask: "\u{1F441}\ufe0f Which note and level? Send e.g. 12 private (private, linked or all)." },
   help: { n: 0, usage: "/help", description: "Show the commands" },
 };
-export const COMMANDS = Object.entries(SPEC).map(([command, s]) => ({ command, description: s.description }));
+// The bot's command menu: every command but staged (the batch card's Show buttons run it).
+export const COMMANDS = Object.entries(SPEC).filter(([c]) => c !== "staged").map(([command, s]) => ({ command, description: s.description }));
+export const usage = (cmd: string) => `${SPEC[cmd]!.usage} - ${SPEC[cmd]!.description}`;
 const spec = (cmd: string) => (Object.hasOwn(SPEC, cmd.replaceAll("-", "_")) ? SPEC[cmd.replaceAll("-", "_")] : undefined);
 export const isCommand = (cmd: string) => !!spec(cmd);
 export const askFor = (cmd: string) => spec(cmd)?.ask;
@@ -318,7 +321,7 @@ export function runCommand(db: Db, now: number, cmd: string, args: string[], opt
         const st = standing(db, rows.map((r) => r.id), now);
         const text = `Standards: ${a}\n` + rows.map((r) => `\u{1F7E2} #${r.id} ${r.slot}: ${flat(r.title, 80)}${isStale(r, st.get(r.id)!.lastPositiveAt, now) ? " \u26A0\uFE0F stale" : ""}`).join("\n");
         const all = rows.length > 8 ? `${text}\nButtons for the first 8; read the others with /show <id>.` : text;
-        return { text: all, cards: [{ text: all, buttons: rows4(rows.slice(0, 8).map((r) => ({ text: `\u{1F4D6} #${r.id}`, act: `show ${r.id}` }))) }] };
+        return { text: all, cards: [{ text: all, buttons: rows4(rows.slice(0, 8).map((r) => ({ text: `\u{1F4D6} #${r.id}`, act: `show ${r.id}`, style: "primary" as const }))) }] };
       }
       case "candidates": {
         log(null, "candidates");

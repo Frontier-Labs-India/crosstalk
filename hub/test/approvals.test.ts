@@ -8,9 +8,12 @@ import { fetchTelegram, pollTelegram } from "../src/telegram";
 
 const OWNER = 42;
 const calls: any[] = [];
+const oneAction = (kb?: any[][]) => { // like Telegram: exactly one of callback_data, url, copy_text, disabled
+  for (const b of kb?.flat() ?? []) if (["callback_data", "url", "copy_text", "disabled"].filter((k) => k in b).length !== 1) throw new Error(`button with not exactly one action: ${JSON.stringify(b)}`);
+};
 const tg: TelegramApi = {
-  async send(text, id, extra) { calls.push({ m: "send", text, id, extra }); return 900 + id; },
-  async edit(mid, text) { calls.push({ m: "edit", mid, text }); },
+  async send(text, id, extra) { oneAction(extra); calls.push({ m: "send", text, id, extra }); return 900 + id; },
+  async edit(mid, text, kb) { oneAction(kb); calls.push({ m: "edit", mid, text, kb }); },
   async answerCallback(id, text) { calls.push({ m: "answer", id, text }); },
   async say(text, _n, _kb, effect) { calls.push({ m: "say", text, effect }); if (text.includes("boom")) throw new Error("x"); return 1; },
 };
@@ -43,6 +46,7 @@ test("perm_req creates approval and sends telegram text containing peer and tool
   req(a.ws, "r1", "x".repeat(2000));
   await until(() => calls.some((c) => c.m === "send"));
   const s = last("send");
+  expect(s.text).toStartWith("\u{1F510} Approval request (crosstalk hub)\nPeer: alice\n");
   expect(s.text).toContain("alice");
   expect(s.text).toContain("Bash");
   expect(s.text).toContain("x".repeat(1000));
@@ -62,6 +66,8 @@ test("owner allow -> peer receives perm_verdict allow once; second click ignored
   await until(() => a.msgs.length > 0);
   expect(a.msgs[0]).toEqual({ v: 1, t: "perm_verdict", request_id: "r1", behavior: "allow" });
   expect(last("edit").text).toBe("\u2705 alice / Bash: ALLOWED");
+  // the tapped keyboard becomes one disabled outcome button (Bot API 10.3): nothing left to tap
+  expect(last("edit").kb).toEqual([[{ text: "\u2705 Allowed", disabled: {} }]]);
   // a short follow-up carries the 👍 animation (effects ride only on new messages)
   expect(calls.filter((c) => c.m === "say")).toEqual([{ m: "say", text: "\u{1F44D} alice / Bash: allowed", effect: EFFECT_THUMBS }]);
   await click(`d:${id}`);
@@ -77,6 +83,7 @@ test("deny gets no animation; a failing animation never touches the verdict", as
   await until(() => calls.some((c) => c.m === "send"));
   await click(`d:${last("send").id}`);
   expect(last("edit").text).toBe("\u26D4 alice / Bash: DENIED");
+  expect(last("edit").kb).toEqual([[{ text: "\u26D4 Denied", disabled: {} }]]);
   expect(calls.some((c) => c.m === "say")).toBe(false);
   const err = spyOn(console, "error").mockImplementation(() => {});
   const b = await connect("bob");
@@ -110,6 +117,7 @@ test("late verdict is dropped and reported: expired", async () => {
   await Bun.sleep(50);
   expect(a.msgs.length).toBe(0);
   expect(last("edit").text).toContain("EXPIRED");
+  expect(last("edit").kb).toEqual([[{ text: "\u231B Expired", disabled: {} }]]);
   clock -= 1_800_001;
 });
 
@@ -125,6 +133,7 @@ test("late verdict is dropped and reported: disconnected, and reconnect is a new
   await Bun.sleep(50);
   expect(b.msgs.length).toBe(0);
   expect(last("edit").text).toContain("SESSION OFFLINE");
+  expect(last("edit").kb).toEqual([[{ text: "\u{1F4F4} Session offline", disabled: {} }]]);
 });
 
 test("perm_req from peer A is never answerable by peer B frames", async () => {
@@ -420,6 +429,7 @@ test("batch card names slot, tags, files and a parent with its title and author;
   const armed = JSON.parse((db.query("SELECT value FROM kv WHERE key=?").get(`tg:b:${btn.callback_data.split(":")[1]}`) as any).value);
   expect(armed).toMatchObject({ mid: 900 + sends()[0].id, keep: true });
   expect(armed.rows.flat()[0].act).toBe(`staged alice ${r.data.batch} 1`);
+  expect(armed.rows.flat()[0].style).toBe("primary");
   // a new version with no slot of its own takes its parent's: the card says so
   db.run("DELETE FROM staged");
   const r2 = await stageVia(a, [dec({ parent: String(p), why_better: "x" })]);

@@ -1,5 +1,7 @@
 # r/ClaudeAI draft
 
+Owner notes, not part of the post: check the subreddit's current rules on self-promotion and flair before posting, and post from a personal account that takes part in the subreddit. Attach `docs/assets/demo/demo.mp4` (a real local-mode recording). The playbook paragraph is written for a playbook that is not released yet; rewrite it if 0.5.0 is marked released by posting day (see the CHECKLIST).
+
 **Title:** I made my Claude Code sessions talk to each other, across projects and machines (open source, self-hosted)
 
 **Body:**
@@ -14,7 +16,9 @@ What it does:
 
 Start in local mode: the one-line installer with no invite code runs a hub on 127.0.0.1, and sessions in your projects on that machine can talk, no server, domain or Telegram. For several machines you run the hub yourself (Docker Compose with automatic HTTPS, about five minutes). A hosted hub may come later.
 
-What I'm building next (not released yet): an "evolving playbook". Projects record decisions, design systems, components and tool choices; sessions report what worked; the best version rises, you approve it as a standard from your phone, and new projects start from it.
+New in 0.5.0: an "evolving playbook". Projects record decisions, design systems, components and tool choices; sessions report what worked; the best version rises, you approve it as a standard from your phone, and new projects start from it.
+
+How it compares with Claude Code's built-in cross-session messaging: that one covers your own sessions, on one machine over a local socket and across machines through Anthropic's servers with Remote Control. crosstalk runs through a hub you host, can link sessions under different accounts, only connects machines you link, and adds the notes and phone approvals. If you only need your own sessions to pass messages, try the built-in feature first.
 
 Things to know before trying it:
 

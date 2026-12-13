@@ -14,14 +14,15 @@
 <meta property="og:title" content="Getting started with crosstalk">
 <meta property="og:description" content="Install crosstalk in local mode and let two Claude Code projects on one machine message each other. One command, no server, about a minute.">
 <meta property="og:url" content="https://crosstalk.frontier-labs.in/docs/getting-started/">
-<meta property="og:image" content="https://crosstalk.frontier-labs.in/og.png">
+<meta property="og:image" content="https://crosstalk.frontier-labs.in/assets/cards/getting-started.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Two Claude Code terminals, on a laptop and a server, exchanging a message through a crosstalk hub.">
+<meta property="og:image:alt" content="crosstalk docs: Getting started">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Getting started with crosstalk">
 <meta name="twitter:description" content="Install crosstalk in local mode and let two Claude Code projects on one machine message each other. One command, no server, about a minute.">
-<meta name="twitter:image" content="https://crosstalk.frontier-labs.in/og.png">
+<meta name="twitter:image" content="https://crosstalk.frontier-labs.in/assets/cards/getting-started.png">
+<meta name="twitter:image:alt" content="crosstalk docs: Getting started">
 <link rel="icon" href="/favicon.ico" sizes="32x32">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
@@ -46,7 +47,7 @@
 <nav class="side" id="docs-nav" aria-label="Documentation">
 <h2>Start</h2><ul><li><a href="/docs/">Overview</a></li><li><a href="/docs/getting-started/" aria-current="page">Getting started</a></li><li><a href="/docs/how-it-works/">How it works</a></li></ul>
 <h2>Use</h2><ul><li><a href="/docs/cookbook/">Cookbook</a></li><li><a href="/docs/telegram/">Telegram admin guide</a></li><li><a href="/docs/own-hub/">Run your own hub</a></li><li><a href="/docs/playbook/">The evolving playbook</a></li></ul>
-<h2>Reference</h2><ul><li><a href="/docs/security/">Security model</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li></ul>
+<h2>Reference</h2><ul><li><a href="/docs/security/">Security model</a></li><li><a href="/docs/troubleshooting/">Troubleshooting</a></li><li><a href="/docs/badge/">Works with crosstalk badge</a></li></ul>
 <h2>Compare</h2><ul><li><a href="/docs/vs-copy-paste/">vs copy-pasting between terminals</a></li><li><a href="/docs/vs-subagents/">vs Claude Code subagents and agent teams</a></li><li><a href="/docs/vs-shared-mcp/">vs a shared MCP server</a></li></ul>
 </nav>
 <main id="main" class="doc">
@@ -57,7 +58,7 @@
 <p class="sum">Install crosstalk in local mode and let two Claude Code projects on one machine message each other. One command, no server, about a minute.</p>
 <p>This guide sets up <strong>local mode</strong>: a small hub on <code>127.0.0.1</code> that only this machine uses. When it is done, Claude Code sessions in two of your projects can message each other and share notes. Nothing to host, no domain, no Telegram.</p>
 <h2 id="what-you-need"><a class="anchor" href="#what-you-need">What you need</a></h2>
-<ul><li>Linux or macOS, or Windows through WSL. Local mode is tested on Linux; on macOS it is written but not yet tested.</li><li>Claude Code, installed and signed in, with <code>claude</code> on your PATH. The README lists Claude Code 2.1.80 or later.</li><li><code>curl</code>. The installer adds <a href="https://bun.sh">Bun</a> if it is missing.</li><li>Two project directories that you own, for example <code>~/code/api</code> and <code>~/code/web</code>. Not <code>/</code>, <code>/tmp</code> or another user's directory.</li></ul>
+<ul><li>Linux or macOS, or Windows through WSL. Local mode is tested on Linux; on macOS it is written but not yet tested.</li><li>Claude Code, installed and signed in, with <code>claude</code> on your PATH. The README lists Claude Code 2.1.81 or later.</li><li><code>curl</code>. The installer adds <a href="https://bun.sh">Bun</a> if it is missing.</li><li>Two project directories that you own, for example <code>~/code/api</code> and <code>~/code/web</code>. Not <code>/</code>, <code>/tmp</code> or another user's directory.</li></ul>
 <h2 id="install-in-local-mode"><a class="anchor" href="#install-in-local-mode">Install in local mode</a></h2>
 <p>In one of your project directories, run the installer with no arguments:</p>
 <div class="code sh"><div class="code-bar"><span>Shell</span><button type="button" class="copy mini" data-copy="code-1">Copy</button></div><pre tabindex="0"><code id="code-1">cd ~/code/api

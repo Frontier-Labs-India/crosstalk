@@ -16,7 +16,11 @@ export const EFFECT_PARTY = "5046509860389126442", EFFECT_THUMBS = "510758432110
 // Inline keyboard rows: callback buttons, or (Bot API copy_text) a button that copies its text to the clipboard.
 // style (Bot API 9.4) colours a button; older clients ignore it.
 type Style = { style?: "success" | "danger" | "primary" };
-export type Keyboard = (({ text: string; callback_data: string } | { text: string; copy_text: { text: string } }) & Style)[][];
+// disabled (Bot API 10.3): a button that does nothing, used only for the outcome shown after a final tap.
+export type Keyboard = (({ text: string; callback_data: string } | { text: string; copy_text: { text: string } } | { text: string; disabled: Record<string, never> }) & Style)[][];
+// The keyboard after a final tap (verdict, confirm, Done, expiry): one disabled button naming the outcome. Display only:
+// the nonce or approval is already consumed, and a disabled button carries no callback data at all.
+export const outcome = (text: string): Keyboard => [[{ text, disabled: {} }]];
 // message: the Telegram message whose button was tapped (TG_FAKE stdin lines carry it too).
 export type Callback = { id: string; from: { id: number }; data: string; message?: { message_id: number; chat?: { id: number; type: string } } };
 
@@ -34,7 +38,7 @@ export const newNonce = () => crypto.getRandomValues(new Uint8Array(16)).toBase6
 // Menu and command buttons: b:<nonce>:<index>, the index into the message's buttons, whose act is a command line.
 // keep: read-only buttons on another keyboard (a batch card's Show buttons), not re-armed or edited on a tap.
 export const BTN_TTL_MS = 600_000;
-type Btn = { text: string; act: string; style?: "success" | "danger" | "primary" };
+type Btn = { text: string; act: string; style?: "success" | "danger" | "primary"; disabled?: boolean };
 type Armed = { text: string; rows: Btn[][]; mid: number; ttl?: number; expires: number; keep?: boolean; used?: number[] };
 export const armed = store<Armed>("b");
 // The keyboard under a fresh nonce; save(mid) stores the state once the message it is on is known.
@@ -43,7 +47,8 @@ export function arm(ctx: { db: Db; now: () => number }, text: string, rows: Btn[
   const nonce = newNonce();
   let i = 0;
   return { save: (mid) => armed.set(ctx.db, nonce, { text, rows, mid, ttl, expires: ctx.now() + ttl, ...(keep && { keep }) }),
-    kb: rows.map((r) => r.map((b) => ({ text: b.text, callback_data: `b:${nonce}:${i++}`, ...(b.style && { style: b.style }) }))) };
+    // A disabled button still takes its index, so the buttons after it keep theirs.
+    kb: rows.map((r) => r.map((b) => (i++, b.disabled ? { text: b.text, disabled: {} } : { text: b.text, callback_data: `b:${nonce}:${i - 1}`, ...(b.style && { style: b.style }) }))) };
 }
 const cut = (s: string, n: number) => (s.length > n ? s.slice(0, n) + "..." : s);
 const INVIS = /[\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g;
@@ -61,7 +66,7 @@ function render(peer: string, tool: string, desc: string, raw: string): { shown:
   for (let limit = PREVIEW_MAX; ; ) {
     const n = raw.length - limit;
     const shown = raw.slice(0, limit) + (n > 0 ? `\n\u2026[truncated, ${n} more chars]` : "");
-    const text = `Approval request (crosstalk hub)\nPeer: ${peer}\nTool: ${tool}\nDescription: ${desc}\nInput:\n` +
+    const text = `\u{1F510} Approval request (crosstalk hub)\nPeer: ${peer}\nTool: ${tool}\nDescription: ${desc}\nInput:\n` +
       shown.split("\n").map((l) => "\u2502 " + l).join("\n");
     if (text.length <= TEXT_MAX || limit === 0) return { shown, text };
     limit = Math.max(0, limit - (text.length - TEXT_MAX));
@@ -134,9 +139,9 @@ export const permReq: Handler = async (ctx, peer, f) => {
     batch = st.id;
     desc = `batch ${st.id}`;
     // Show: one button per record, reading it in full from this very batch (owner-only, bound to the card message).
-    const btns = recs.map((_, i) => ({ text: `\u{1F50D} ${i + 1}`, act: `staged ${peer} ${st.id} ${i + 1}` }));
+    const btns = recs.map((_, i) => ({ text: `\u{1F50D} ${i + 1}`, act: `staged ${peer} ${st.id} ${i + 1}`, style: "primary" as const }));
     show = Array.from({ length: Math.ceil(btns.length / 5) }, (_, k) => btns.slice(k * 5, k * 5 + 5));
-    text = `Approval request (crosstalk hub)\nPeer: ${peer}\nTool: publish_notes\nBatch: ${st.id} (${recs.length} records; one Allow publishes all ${recs.length})\n${shown}`;
+    text = `\u{1F510} Approval request (crosstalk hub)\nPeer: ${peer}\nTool: publish_notes\nBatch: ${st.id} (${recs.length} records; one Allow publishes all ${recs.length})\n${shown}`;
   }
   // The same undecided prompt again: from this connection a duplicate; from a newer one (the plugin re-sends pending
   // prompts after a reconnect) it moves to that connection, so the open Telegram message stays the only one.
@@ -193,7 +198,8 @@ export async function handleCallback(db: Db, conns: Conns, tg: TelegramApi, cb: 
   const claim = (v: string) => db.query("UPDATE approvals SET verdict=? WHERE id=? AND verdict IS NULL").run(v, row.id).changes === 1;
   const icon: Record<string, string> = { ALLOWED: "\u2705", DENIED: "\u26D4", EXPIRED: "\u231B", "SESSION OFFLINE": "\u{1F4F4}" };
   const finish = async (answer: string, status: string) => {
-    if (row.tg_message_id != null) try { await tg.edit(row.tg_message_id, `${icon[status]} ${row.peer} / ${cut(row.tool_name, 200)}: ${status}`); } catch (e) { console.error("tg edit:", (e as Error).message); }
+    const label = `${icon[status]} ${status[0]}${status.slice(1).toLowerCase()}`;
+    if (row.tg_message_id != null) try { await tg.edit(row.tg_message_id, `${icon[status]} ${row.peer} / ${cut(row.tool_name, 200)}: ${status}`, outcome(label)); } catch (e) { console.error("tg edit:", (e as Error).message); }
     await tg.answerCallback(cb.id, answer);
   };
   if (row.verdict !== null) return tg.answerCallback(cb.id, "already decided");

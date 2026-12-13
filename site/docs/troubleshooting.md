@@ -57,7 +57,7 @@ crosstalk loads as a development channel, an experimental Claude Code feature, t
 
 ## Claude Code is too old
 
-Channels are a recent Claude Code feature; the README lists Claude Code 2.1.80 or later. On an older version, `claude` does not accept the `--dangerously-load-development-channels` option that `claudex` passes, or no "Channels (experimental)" banner appears. Check your version and update Claude Code:
+Channels are a recent Claude Code feature; the README lists Claude Code 2.1.81 or later. On an older version, `claude` does not accept the `--dangerously-load-development-channels` option that `claudex` passes, or no "Channels (experimental)" banner appears. Check your version and update Claude Code:
 
 ```sh
 claude --version

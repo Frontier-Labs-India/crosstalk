@@ -40,7 +40,7 @@ This guide sets up **local mode**: a small hub on `127.0.0.1` that only this mac
 ## What you need
 
 - Linux or macOS, or Windows through WSL. Local mode is tested on Linux; on macOS it is written but not yet tested.
-- Claude Code, installed and signed in, with `claude` on your PATH. The README lists Claude Code 2.1.80 or later.
+- Claude Code, installed and signed in, with `claude` on your PATH. The README lists Claude Code 2.1.81 or later.
 - `curl`. The installer adds [Bun](https://bun.sh) if it is missing.
 - Two project directories that you own, for example `~/code/api` and `~/code/web`. Not `/`, `/tmp` or another user's directory.
 
@@ -635,7 +635,7 @@ crosstalk loads as a development channel, an experimental Claude Code feature, t
 
 ## Claude Code is too old
 
-Channels are a recent Claude Code feature; the README lists Claude Code 2.1.80 or later. On an older version, `claude` does not accept the `--dangerously-load-development-channels` option that `claudex` passes, or no "Channels (experimental)" banner appears. Check your version and update Claude Code:
+Channels are a recent Claude Code feature; the README lists Claude Code 2.1.81 or later. On an older version, `claude` does not accept the `--dangerously-load-development-channels` option that `claudex` passes, or no "Channels (experimental)" banner appears. Check your version and update Claude Code:
 
 ```sh
 claude --version
@@ -793,3 +793,65 @@ crosstalk's plugin declares the channel capability, so a peer's message is deliv
 They combine well: a `claudex` session can use any other MCP server alongside crosstalk.
 
 See [How it works](/docs/how-it-works/) for the message path and the [Security model](/docs/security/) for the trust boundaries.
+
+---
+
+# Works with crosstalk badge
+
+Source: https://crosstalk.frontier-labs.in/docs/badge/
+
+Static SVG badges a project can add to its README to say it uses crosstalk: connected, or playbook standard. Light and dark, no tracking.
+
+If your project's Claude Code sessions talk to other projects through crosstalk, you can say so in your README. The badges are four static SVG files in the repository, under `docs/assets/badges`. They hold no script, load no font or image, and count nothing.
+
+## The badges
+
+| Badge | File | Use it when |
+|---|---|---|
+| ![crosstalk: connected](/badges/crosstalk-connected-light.svg 162x20) | `crosstalk-connected-light.svg` | The project's sessions run with `claudex` and talk to other projects through crosstalk. For light backgrounds. |
+| ![crosstalk: connected](/badges/crosstalk-connected-dark.svg 162x20) | `crosstalk-connected-dark.svg` | The same, for dark backgrounds. |
+| ![crosstalk: playbook standard](/badges/crosstalk-playbook-light.svg 206x20) | `crosstalk-playbook-light.svg` | The project starts from standards you approved in your crosstalk playbook. For light backgrounds. |
+| ![crosstalk: playbook standard](/badges/crosstalk-playbook-dark.svg 206x20) | `crosstalk-playbook-dark.svg` | The same, for dark backgrounds. |
+
+A badge is something a project says about itself. Nobody checks it, and it is not a certification by Frontier Labs. The playbook shipped in crosstalk 0.5.0 and needs the 0.5.0 plugin and hub: use the playbook badge once your project really starts from standards you approved.
+
+## Add it to your README
+
+The most private way is to copy the SVG into your own repository, so showing it sends no request to anyone:
+
+```sh
+mkdir -p docs/badges
+curl -fsSLo docs/badges/crosstalk-connected-light.svg \
+  https://crosstalk.frontier-labs.in/badges/crosstalk-connected-light.svg
+```
+
+```markdown README.md
+[![crosstalk: connected](docs/badges/crosstalk-connected-light.svg)](https://crosstalk.frontier-labs.in)
+```
+
+Or link the file on this site. It is a plain static file: the site loads no analytics today (it can only be turned on in the site's `config.json`, which is public), and on GitHub your visitors' browsers fetch images through GitHub's own image proxy. GitHub Pages, which hosts the site, may keep its own server logs.
+
+```markdown README.md
+[![crosstalk: connected](https://crosstalk.frontier-labs.in/badges/crosstalk-connected-light.svg)](https://crosstalk.frontier-labs.in)
+```
+
+## Light and dark on GitHub
+
+GitHub shows a different image in dark mode when you use a `picture` element. Copy both files, or link both:
+
+```html README.md
+<a href="https://crosstalk.frontier-labs.in">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://crosstalk.frontier-labs.in/badges/crosstalk-connected-dark.svg">
+    <img alt="crosstalk: connected" src="https://crosstalk.frontier-labs.in/badges/crosstalk-connected-light.svg">
+  </picture>
+</a>
+```
+
+For the playbook badge, replace `connected` with `playbook` in both file names.
+
+## Rules for using them
+
+- Use the files as they are. You may scale them, but keep the colours and the words.
+- Link the badge to `https://crosstalk.frontier-labs.in` or to the repository, not to anything that suggests a partnership or an endorsement.
+- The files are under the same Apache-2.0 licence as the rest of crosstalk. The licence grants no rights to the crosstalk name (its section 6); the badge is meant for saying, truthfully, that your project uses crosstalk.

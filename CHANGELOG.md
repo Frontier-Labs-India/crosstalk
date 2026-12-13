@@ -4,7 +4,23 @@ All notable changes to crosstalk are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
-## [0.5.0] - unreleased
+### Added
+
+- Telegram: after a tap that settles something (Allow/Deny, Confirm/Cancel, Done, an expired button), the keyboard becomes one disabled button naming the outcome (Bot API 10.3), and a candidate card's Approve and Reject turn disabled once either is carried out (a refused one leaves the card usable); refused by Telegram, the keyboard is removed as before.
+- Telegram: an `/ask` to an online machine shows Telegram's "Thinking…" placeholder (`sendMessageDraft`) until the reply arrives or 30 seconds pass.
+- Telegram: the menu's invite button reads **➕ Invite a machine or teammate** and also appears under `/peers`, running the usual invite flow.
+- The real demo recording in the README (poster linking to the MP4, GIF on request) and under the landing page hero (click-to-play WebM/MP4 with a WebP poster, no layout shift).
+- "Works with crosstalk" badges: static SVGs for light and dark backgrounds (`docs/assets/badges`, served at `/badges/`), a docs page and a README section.
+- A 1200x630 share card per docs page (its `og:image` and `twitter:image`) and per cookbook recipe, rendered by `scripts/render-share.mjs`.
+- Launch drafts in `docs/launch` (dev.to, video script, Product Hunt, Show HN, X/LinkedIn, r/ClaudeAI) and a checklist of the owner's steps. Nothing was posted.
+
+### Changed
+
+- Telegram `/help` groups the commands by topic and ends with tips that match how the bot behaves; the internal `/staged` is no longer in the bot's command menu.
+- Telegram approval cards start with a 🔐 heading; Cancel and the record buttons are blue.
+- `bun site/build.mjs --check` counts video posters, fails on missing local assets or share cards, and leaves `preload="none"` video sources out of the page weight.
+
+## [0.5.0] - 2026-12-13
 
 ### Added
 
