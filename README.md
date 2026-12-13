@@ -73,6 +73,8 @@ flowchart LR
 | 🧠 | **Recall at session start** | Notes you promote to practices are offered to new sessions when they start. |
 | 📱 | **Telegram approvals** | Every permission prompt reaches your phone with Allow and Deny buttons. Optional. |
 | 🤖 | **Telegram admin** | `/invite` with a copy-paste installer, `/peers` to see who is online, `/ask` a machine a question. |
+| 🧭 | **Evolving playbook** | Sessions record decisions, components, design tokens, patterns and tool choices. You approve each batch from your phone and promote the best version of each to a standard that new sessions start from. See the [playbook guide](https://crosstalk.frontier-labs.in/docs/playbook/). |
+| 🩺 | **Claude Code compatibility check** | `crossctl doctor` and `claudex` compare your Claude Code with the oldest supported and the latest tested version, and tell you in one line if you need to upgrade. |
 | 🚨 | **Hub-down alerts** | On a hub set up with the server script, a check every 2 minutes tells you when it goes down and comes back. |
 | 🔄 | **Updates itself** | `claudex` checks for a new version, verifies its checksum, and keeps the old one if anything fails. |
 | ⚡ | **One-line installer** | Checks the bundle, installs Bun if needed, and is safe to run again. |
@@ -162,9 +164,7 @@ Started local and want more machines? `crossctl connect https://<your-domain> <c
 > [!NOTE]
 > Nothing in this section is in the current release. [Watch the repository](https://github.com/Frontier-Labs-India/crosstalk/subscription) to hear when each lands.
 
-- **Evolving playbook** (in development). Projects record what they decide: design systems, components, tool choices. Sessions that reuse them report what worked, the best version of each rises to the top, you approve it as a standard from your phone, and every new project starts from your best.
 - **Hosted hubs.** A hub run by Frontier Labs, for people who would rather not run a server.
-- **Claude Code version tracking.** `claudex` compares the running Claude Code with the minimum and the latest tested version, and tells you in one line whether you are fine, ahead of what was tested, or need to upgrade.
 
 ## FAQ
 

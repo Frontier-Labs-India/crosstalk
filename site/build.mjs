@@ -222,7 +222,7 @@ export function render(cfg) {
     "Notes: learning, finding or snippet, with private/linked/all visibility; the owner promotes notes to practices; a new session gets the titles of up to 10 relevant practices as untrusted reference. Likely secrets are refused.",
     "Optional Telegram bot on the hub: permission prompts with Allow/Deny, /invite, /peers, /ask, /link, /rotate, /revoke and more; acts only on the owner's private chat.",
     "Peer messages are untrusted input. Never combine claudex with --dangerously-skip-permissions or bypassPermissions.",
-    "Not released yet (roadmap): the evolving playbook, hosted hubs, Claude Code version tracking in claudex.",
+    "Evolving playbook (0.5.0): sessions record decisions, components, design tokens, patterns and tool choices; the owner approves each batch and promotes the best to per-slot standards that new sessions start from. Not released yet (roadmap): hosted hubs.",
   ];
   const docLinks = pages.map((p) => `- [${p.h1}](${SITE_URL}${p.path}): ${p.meta.description}`);
   files["llms.txt"] = `# crosstalk\n\n> ${DESCRIPTION}\n\n## Key facts\n\n${facts.map((f) => `- ${f}`).join("\n")}\n\n## Docs\n\n${docLinks.join("\n")}\n\n## Optional\n\n- [Full docs in one file](${SITE_URL}/llms-full.txt)\n- [Command and path reference](${REPO}/blob/${BRANCH}/docs/REFERENCE.md)\n- [Changelog](${REPO}/blob/${BRANCH}/CHANGELOG.md)\n- [Security policy](${REPO}/blob/${BRANCH}/SECURITY.md)\n`;

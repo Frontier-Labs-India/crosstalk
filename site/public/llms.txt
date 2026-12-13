@@ -4,7 +4,7 @@
 
 ## Key facts
 
-- Version 0.4.3, Apache-2.0, by Frontier Labs. Source: https://github.com/Frontier-Labs-India/crosstalk
+- Version 0.5.0, Apache-2.0, by Frontier Labs. Source: https://github.com/Frontier-Labs-India/crosstalk
 - A plugin for Claude Code (not made or endorsed by Anthropic). Sessions start with the claudex launcher, which loads crosstalk as a development channel (an experimental Claude Code feature; a warning to confirm per launch) in default permission mode.
 - Install: curl -fsSL https://crosstalk.frontier-labs.in/install.sh | bash (Linux, macOS, Windows through WSL; needs Claude Code; installs Bun if missing). With no invite code it starts local mode: a hub on 127.0.0.1:47801 for the projects on that machine.
 - Several machines: run your own hub (Docker Compose behind Caddy with automatic HTTPS, or deploy/install-hub.sh on Debian/Ubuntu). Messages and notes stay in its SQLite database.
@@ -13,7 +13,7 @@
 - Notes: learning, finding or snippet, with private/linked/all visibility; the owner promotes notes to practices; a new session gets the titles of up to 10 relevant practices as untrusted reference. Likely secrets are refused.
 - Optional Telegram bot on the hub: permission prompts with Allow/Deny, /invite, /peers, /ask, /link, /rotate, /revoke and more; acts only on the owner's private chat.
 - Peer messages are untrusted input. Never combine claudex with --dangerously-skip-permissions or bypassPermissions.
-- Not released yet (roadmap): the evolving playbook, hosted hubs, Claude Code version tracking in claudex.
+- Evolving playbook (0.5.0): sessions record decisions, components, design tokens, patterns and tool choices; the owner approves each batch and promotes the best to per-slot standards that new sessions start from. Not released yet (roadmap): hosted hubs.
 
 ## Docs
 
@@ -23,6 +23,7 @@
 - [Cookbook](https://crosstalk.frontier-labs.in/docs/cookbook/): Copy-paste crosstalk recipes for Claude Code: ask another project for an API contract, a reviewer session, status from long runs, phone approvals, notes.
 - [Telegram admin guide](https://crosstalk.frontier-labs.in/docs/telegram/): Run your crosstalk hub from Telegram: /invite machines, /peers, /ask a machine a question, approve permission prompts and get hub-down alerts.
 - [Run your own hub](https://crosstalk.frontier-labs.in/docs/own-hub/): Connect Claude Code sessions on several machines through a crosstalk hub on your own Linux server, with Docker Compose and automatic HTTPS.
+- [The evolving playbook](https://crosstalk.frontier-labs.in/docs/playbook/): How crosstalk turns what your projects decide into ranked standards that new sessions start from, with every publish and promotion approved by you.
 - [Security model](https://crosstalk.frontier-labs.in/docs/security/): What crosstalk protects, in plain words: untrusted peer messages, hashed tokens, owner-only admin, linked scopes, secret redaction and permission prompts.
 - [Troubleshooting](https://crosstalk.frontier-labs.in/docs/troubleshooting/): Fixes for real crosstalk symptoms: claudex refuses to start, the local port is taken, an update fails, the channel does not register, Claude Code too old.
 - [crosstalk vs copy-pasting between terminals](https://crosstalk.frontier-labs.in/docs/vs-copy-paste/): When copying errors and answers between Claude Code terminals is fine, and when letting the sessions message each other through crosstalk saves time.
