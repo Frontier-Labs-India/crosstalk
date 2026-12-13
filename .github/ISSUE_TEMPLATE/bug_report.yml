@@ -1,0 +1,66 @@
+name: Bug report
+description: Something in crosstalk does not work as documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Check [Troubleshooting](https://crosstalk.frontier-labs.in/docs/troubleshooting/) first.
+        Security issue? Report it privately instead: https://github.com/Frontier-Labs-India/crosstalk/security/advisories/new
+        Never paste tokens, invite codes or the contents of `~/.claude/channels/`.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run ...
+        2. In the session, ask ...
+        3. See ...
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: Error lines and the output of `crossctl status`, with hostnames you consider private removed.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: crosstalk version
+      description: From `crossctl update --check`, or `version` in `~/.local/share/claude-cross/plugin/.claude-plugin/plugin.json`.
+      placeholder: 0.5.0
+    validations:
+      required: true
+  - type: input
+    id: claude
+    attributes:
+      label: Claude Code version
+      description: From `claude --version`.
+    validations:
+      required: true
+  - type: dropdown
+    id: setup
+    attributes:
+      label: Setup
+      options:
+        - Local mode
+        - Own hub with Docker Compose
+        - Own hub with deploy/install-hub.sh
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: Ubuntu 24.04, macOS 15, Windows 11 with WSL2, ...
+    validations:
+      required: true

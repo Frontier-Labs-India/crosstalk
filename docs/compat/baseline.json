@@ -1,0 +1,50 @@
+{
+  "note": "sha256 of the normalised relevant text, per page and per section, and short facts the contract tests rely on. No page text is kept in git; full copies are cached outside it. Update with: bun scripts/compat-watch.mjs --update-baseline",
+  "pages": {
+    "channels-reference": {
+      "url": "https://code.claude.com/docs/en/channels-reference.md",
+      "hash": "d9a91064ddd12d9b28ab36b22985e533939e2ce5b226a93065baf80f542a2dfd",
+      "sections": {
+        "Channels reference": "c34b5aea073f3b29b2a615425044659dc579fe7853a7201eaa9d50a8271b04bc",
+        "Overview": "17bd6cc5e1d75940231f1f0ca7930ed1b4ab1cb82894e63290c77322c8875e06",
+        "What you need": "08aef7ce25a1ee2fd97b2095ef504b59b02db6576bf3760c813463d9bd446770",
+        "Example: build a webhook receiver": "327291c8ed1805631956d8fd94eb64a88e2618c5af72887c785e95c1640d4923",
+        "Test during the research preview": "9afd4dedd21526f06d4d8810967d7ec0fd66c996cd40766338fb0d796ef3d397",
+        "Server options": "186bdebad1f2136bfc0cc5adb6a2e6cbff0efbc7ea07c10b2e8148ccd723da13",
+        "Notification format": "40189fbc8ebffff2686f875ecf849cdc83ede354107b2e303d87602b9f80116d",
+        "Expose a reply tool": "32d1f2b0a13375e525fa98e09c74e3aeabcc2729c9746eed15765c082b30b3f8",
+        "Gate inbound messages": "d61561062577a038fbfb7653f7f68ade028dffda8d607848ebbfbde302e03eab",
+        "Relay permission prompts": "71323eb3933998cfca8f2254b0250dba6985bc730d78e97c447993a12311f336",
+        "How relay works": "3daf99d1ce0f3ac2118b88e23af389653a1793a4f0ae830d3c869c186f2d72d7",
+        "Permission request fields": "c136d03397adf553f44b5b6fc85f880452a6098bac0fd42a84b33fca3c99717a",
+        "Add relay to a chat bridge": "79945d98104a80ae20f11df6aa7c86a21b0502f917abb90e4226a748a9f163cf",
+        "Full example": "792f74fa2de5714fc7e8ca8df113619995197f538daf7d97340e7e268cd86c07",
+        "Package as a plugin": "620ba6a1b80018bc8eae956b5af3d71d65f4ad3d550aeaf24ac759da88dcd3fc",
+        "See also": "db116f1d6967f15636a5eba00f777657a362c7f3445f539d997d9777f1537b97"
+      },
+      "facts": [
+        "claude/channel",
+        "claude/channel/permission",
+        "notifications/claude/channel",
+        "notifications/claude/channel/permission_request",
+        "notifications/claude/channel/permission",
+        "request_id",
+        "tool_name",
+        "input_preview",
+        "behavior",
+        "letters, digits, and underscores"
+      ]
+    },
+    "changelog": {
+      "url": "https://code.claude.com/docs/en/changelog.md",
+      "hash": "635a26a60790161a35e6783072c11840dc7f0228069fee2d0532f23c05eea59f",
+      "sections": {
+        "(top)": "635a26a60790161a35e6783072c11840dc7f0228069fee2d0532f23c05eea59f"
+      },
+      "facts": [
+        "--channels",
+        "permission relay"
+      ]
+    }
+  }
+}

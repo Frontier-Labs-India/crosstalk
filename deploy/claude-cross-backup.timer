@@ -1,9 +1,11 @@
 [Unit]
-Description=Daily claude-cross hub backup
+Description=Daily claude-cross hub backup (local copy, then the encrypted copy to Telegram)
 
 [Timer]
 OnCalendar=*-*-* 03:30:00
 Persistent=true
+# The upload unit Requires= and runs after claude-cross-backup.service, so this starts both, in order.
+Unit=claude-cross-backup-upload.service
 
 [Install]
 WantedBy=timers.target

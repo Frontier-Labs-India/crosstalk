@@ -1,0 +1,40 @@
+# crosstalk hub on Fly.io: one machine, one volume, HTTPS by Fly's proxy. Guide: docs/hosting/fly.md
+# Copy this file to the repository root (the build context), replace crosstalk-hub-change-me in both places, then:
+#   fly launch --no-deploy --copy-config   (or: fly apps create <name>)
+#   fly volumes create crosstalk_data --size 1 --region <region>
+#   fly deploy --ha=false
+# A volume attaches to one machine, and the hub is one process with one SQLite file: keep exactly one machine.
+app = "crosstalk-hub-change-me"
+primary_region = "ams"
+
+[build]
+  dockerfile = "deploy/fly/Dockerfile"
+
+[env]
+  DOMAIN = "crosstalk-hub-change-me.fly.dev"
+  # Fly's proxy sets Fly-Client-IP and reaches the machine from its private fdaa::/16 network
+  CLIENT_IP_HEADER = "Fly-Client-IP"
+  TRUSTED_PROXIES = "private_ranges"
+
+[mounts]
+  source = "crosstalk_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # long-lived WebSockets: the machine must stay up
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "20s"
+    interval = "30s"
+    timeout = "5s"
+    method = "GET"
+    path = "/v1/health"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

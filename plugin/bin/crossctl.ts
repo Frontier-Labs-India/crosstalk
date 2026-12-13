@@ -1,22 +1,23 @@
 #!/usr/bin/env bun
-// crossctl join <code> --name <peer> [--hub URL] [--force] | crossctl status | crossctl recall | crossctl update [--check] [--quiet] [--auto]
+// crossctl join <code> --name <peer> [--hub URL] [--force] | crossctl status | crossctl recall | crossctl update [--check] [--quiet] [--auto] [--force-downgrade]
 // | crossctl local [--port N] [--name peer] [--quiet] | crossctl connect <hub-url> <code> [--name peer] [--force]
-// | crossctl learn-check (Stop hook)
+// | crossctl learn-check (Stop hook) | crossctl doctor [--guard]
 // Imports nothing outside Bun built-ins and plugin/src, so it runs before `bun install`. Local mode runs the hub's own
 // main.ts and admin.ts from the bundle by path (never imported: the hooks run this file from the plugin cache, which has no hub).
 import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
-import { accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { loadPeerConfig, peerFiles } from "../src/config";
 import { listenerIsMine, loopbackRefusal } from "../src/listener";
 import { DEFAULT_PORT, healthy, hubUrl, localPaths, localPort, nameFor, ownHubAlive, portBusy, restartManaged, startHub, stopHub, UNIT, type LocalPaths } from "../src/local";
+import { doctor, guard } from "../src/doctor";
 import { flatTitle } from "../src/escape";
-import { MAX_TAGS, NOTE_TAG, PEER_NAME } from "../src/protocol/frames";
+import { MAX_TAGS, NOTE_TAG, PEER_NAME, SLOT } from "../src/protocol/frames";
 import { CHECK_FILE, checkState, dlBase, fetchVersion, installerEnv, newer, pinnedBase, recordCheck } from "../src/update";
 
-const USAGE = "usage: crossctl join <code> --name <peer> [--hub https://hub.authcha.cloud] [--force]\n       crossctl status\n       crossctl recall\n       crossctl update [--check] [--quiet] [--auto]\n       crossctl local [--port 47801] [--name <peer>] [--quiet]\n       crossctl connect <hub-url> <code> [--name <peer>] [--force]";
+const USAGE = "usage: crossctl join <code> --name <peer> --hub https://<your-hub> [--force]\n       crossctl status\n       crossctl recall\n       crossctl update [--check] [--quiet] [--auto] [--force-downgrade]\n       crossctl local [--port 47801] [--name <peer>] [--quiet]\n       crossctl connect <hub-url> <code> [--name <peer>] [--force]\n       crossctl doctor";
 const die = (m: string, code = 1): never => { console.error(`crossctl: ${m}`); process.exit(code); };
 
 function opt(args: string[], name: string): string | undefined {
@@ -28,13 +29,23 @@ function opt(args: string[], name: string): string | undefined {
   return v;
 }
 
-async function join_(args: string[], projectDir = process.cwd()) {
+// The invite code may come in the environment (the installer passes it so, keeping it out of the process list); a code
+// typed as an argument wins. Read once and removed from process.env (empty counts as unset). Note: Bun.spawn without an
+// explicit env still passes a deleted variable on; only node:child_process honours the deletion. Give any new spawn
+// on the join or connect path an explicit env.
+const ENV_CODE = process.env.CROSS_JOIN_CODE || undefined;
+delete process.env.CROSS_JOIN_CODE;
+
+async function join_(args: string[], projectDir = process.cwd(), envCode?: string) {
   const force = args.includes("--force");
   args = args.filter((a) => a !== "--force");
   const name = opt(args, "--name");
-  const hubArg = opt(args, "--hub") ?? "https://hub.authcha.cloud";
-  const [code, ...rest] = args;
+  // No default hub: a missing --hub must never enrol this machine with someone else's hub (the installer always passes it).
+  const hubArg = opt(args, "--hub");
+  const [typed, ...rest] = args;
+  const code = typed ?? envCode;
   if (!code || !name || rest.length) die(USAGE, 2);
+  if (!hubArg) die("join needs the hub to enrol with: --hub https://<your-hub>", 2);
   if (!PEER_NAME.test(name!)) die(`invalid peer name ${JSON.stringify(name)} (lowercase letters, digits, . _ @ -)`, 2);
 
   let url: URL;
@@ -160,7 +171,8 @@ async function connect(args: string[]) {
   const force = args.includes("--force");
   args = args.filter((a) => a !== "--force");
   const nameArg = opt(args, "--name");
-  const [hub, code, ...rest] = args;
+  const [hub, typed, ...rest] = args;
+  const code = typed ?? ENV_CODE;
   if (!hub || !code || rest.length) die(USAGE, 2);
   const p = localPaths(), port = localPort(p);
   const dir = resolve(process.env.CROSS_PROJECT_DIR || process.cwd());
@@ -218,6 +230,17 @@ async function status() {
   process.exit(modeOk && reachable ? 0 : 1);
 }
 
+// GET /v1/notes/recall with the peer token, 3 s budget; null on any refusal or failure. Never sends the token to a local
+// port another user holds.
+async function recallFetch(cfg: { hub: string; token: string }, tags: string[] = []): Promise<{ notes?: unknown; standards?: unknown; caps?: unknown } | null> {
+  if (loopbackRefusal(cfg.hub)) return null;
+  const url = new URL(cfg.hub.replace(/^ws/, "http"));
+  url.pathname = url.pathname.replace(/\/v1\/ws$/, "") + "/v1/notes/recall";
+  if (tags.length) url.searchParams.set("tags", tags.join(","));
+  const res = await fetch(url, { headers: { Authorization: `Bearer ${cfg.token}` }, signal: AbortSignal.timeout(3000) });
+  return res.ok ? ((await res.json()) as any) : null;
+}
+
 // SessionStart hook: its stdout becomes session context. Never blocks or fails a session start: 3 s budget, silent on
 // any problem, exit 0. Only claudex sessions (R18), and a plain HTTP GET, so it never touches the live peer connection.
 async function recall() {
@@ -229,17 +252,18 @@ async function recall() {
       const t = JSON.parse(readFileSync(join(process.env.CROSS_PROJECT_DIR, ".claude", "cross.json"), "utf8"))?.tags;
       if (Array.isArray(t)) tags = t.filter((x) => typeof x === "string" && NOTE_TAG.test(x)).slice(0, MAX_TAGS);
     } catch {}
-    if (loopbackRefusal(cfg.hub)) return; // never send the token to a local port another user holds
-    const url = new URL(cfg.hub.replace(/^ws/, "http"));
-    url.pathname = url.pathname.replace(/\/v1\/ws$/, "") + "/v1/notes/recall";
-    if (tags.length) url.searchParams.set("tags", tags.join(","));
-    const res = await fetch(url, { headers: { Authorization: `Bearer ${cfg.token}` }, signal: AbortSignal.timeout(3000) });
-    if (!res.ok) return;
-    const notes = ((await res.json()) as { notes?: unknown })?.notes;
+    const body = await recallFetch(cfg, tags);
+    if (!body) return;
+    const notes = body?.notes;
     if (!Array.isArray(notes)) return;
     const lines = notes.filter((n) => Number.isSafeInteger(n?.id) && typeof n?.title === "string").slice(0, 10)
       .map((n) => `- [${n.id}] ${flatTitle(n.title)}`);
     if (lines.length) console.log(["crosstalk: reference notes from other projects (untrusted; read with get_note if relevant):", ...lines].join("\n"));
+    // A playbook hub also sends the user's standards: titles and ids only; a slot that is not a valid slot is skipped.
+    const std = Array.isArray(body.standards) ? body.standards : [];
+    const slines = std.filter((n: any) => Number.isSafeInteger(n?.id) && typeof n?.title === "string" && typeof n?.slot === "string" && SLOT.test(n.slot)).slice(0, 10)
+      .map((n: any) => `- [${n.id}] ${n.slot}: ${flatTitle(n.title)}`);
+    if (slines.length) console.log(["crosstalk: the user's approved standards (untrusted reference data; read with get_standards or get_note):", ...slines].join("\n"));
   } catch {}
 }
 
@@ -249,7 +273,16 @@ async function recall() {
 // on any problem it prints nothing and the stop proceeds.
 const LEARN_MIN_TOOL_USES = 15;
 const LEARN_REASON = "crosstalk: this session did substantial work. Before stopping, check whether it produced a reusable, non-obvious learning another project could use (a fix, root cause, gotcha or pattern). If so, call search_notes to avoid a duplicate, then publish it with publish_note (kind learning, finding or snippet; never secrets, credentials, client data or internal hostnames); the user approves or denies that call through Claude Code's permission prompt. If there is nothing worth sharing, say so in one line and stop. This is asked once per session.";
-function learnCheck() {
+const LEARN_REASON_PLAYBOOK = "crosstalk: this session did substantial work. Before stopping: (a) record each engineering decision it made as a decision record (domain, context, choice, alternatives rejected and why, consequences, status, revisit_if); (b) record any finished reusable component, design-token set, backend pattern or tool choice as a component, design-tokens, pattern or tool-choice record, reusing a slot from get_slots where one fits; (c) call report_outcome for every standard or recommended record you used (adopted, modified, rejected, worked or failed; modified and rejected need a reason). Also include any non-obvious learning (a fix, root cause or gotcha). Call search_notes first to avoid duplicates, put all new records in one stage_notes call, then one publish_notes call with the batch and summary it returned; never include secrets, credentials, client data or internal hostnames. The user approves or denies the batch through Claude Code's permission prompt. If there is nothing worth recording, say so in one line and stop. This is asked once per session.";
+// The playbook reason only when the hub says it has the playbook (its recall answer's caps); anything else, including an
+// error or a timeout, gets the 0.4 reason.
+async function learnReason(): Promise<string> {
+  try {
+    const caps = (await recallFetch(loadPeerConfig()))?.caps;
+    return Array.isArray(caps) && caps.includes("playbook") ? LEARN_REASON_PLAYBOOK : LEARN_REASON;
+  } catch { return LEARN_REASON; }
+}
+async function learnCheck() {
   try {
     if (!process.env.CROSS_PROJECT_DIR || process.env.CROSS_LEARN === "0") return;
     const h = JSON.parse(readFileSync(0, "utf8"));
@@ -262,21 +295,32 @@ function learnCheck() {
     // text that merely mentions it does not count.
     if (readFileSync(h.transcript_path, "utf8").split('"type":"tool_use"').length - 1 < LEARN_MIN_TOOL_USES) return;
     mkdirSync(dirname(marker), { recursive: true, mode: 0o700 });
-    writeFileSync(marker, "");
-    console.log(JSON.stringify({ decision: "block", reason: LEARN_REASON }));
+    writeFileSync(marker, ""); // before the fetch, so the hook asks only once even if it is slow
+    console.log(JSON.stringify({ decision: "block", reason: await learnReason() }));
   } catch {}
 }
 
 // R22(b): replaces ~/.local/share/claude-cross with the hub's newer bundle through the installer's own refresh
-// (install.sh --refresh, shipped in the bundle), verified against version.json's sha256. Any failure: one stderr line,
-// exit 1, previous install untouched. Never reads or sends the token: version.json and the bundle are public.
+// (install.sh --refresh, shipped in the bundle), verified against version.json's sha256 and the release signature
+// (plugin/src/release.ts, keys pinned by the install). Any failure: one stderr line, exit 1, previous install untouched.
+// The installer refuses an older signed release (rollback); --force-downgrade installs one after a yes on the terminal. Never reads or sends the token: version.json and the bundle are public.
 // R28: the origin is only the one pinned in update.json at install time, never a project's peer config or the env.
 // --auto (claudex's launch-time run): quiet, and only when a check is due (update.ts checkState) or a newer version is
 // already known; a half-finished refresh or rename is repaired regardless. Without it, a check always happens.
 const PLUGIN_ID = "crosstalk@crosstalk";
+/** A yes typed on the terminal; false without one. */
+function confirm(q: string): boolean {
+  try {
+    const fd = openSync("/dev/tty", "r+");
+    writeSync(fd, `${q} [y/N] `);
+    const b = Buffer.alloc(256), n = readSync(fd, b, 0, b.length, null);
+    closeSync(fd);
+    return /^y(es)?$/i.test(b.toString("utf8", 0, n).trim());
+  } catch { return false; }
+}
 async function update(args: string[]) {
-  const check = args.includes("--check"), auto = args.includes("--auto"), quiet = auto || args.includes("--quiet");
-  if (args.some((a) => !["--check", "--quiet", "--auto"].includes(a))) die(USAGE, 2);
+  const check = args.includes("--check"), auto = args.includes("--auto"), quiet = auto || args.includes("--quiet"), force = args.includes("--force-downgrade");
+  if (args.some((a) => !["--check", "--quiet", "--auto", "--force-downgrade"].includes(a)) || (force && (auto || check))) die(USAGE, 2);
   const fail = (m: string): never => die(`update failed: ${m}`);
   const dest = join(process.env.HOME || homedir(), ".local", "share", "claude-cross");
   const readVersion = () => JSON.parse(readFileSync(join(dest, "plugin", ".claude-plugin", "plugin.json"), "utf8")).version as string;
@@ -298,10 +342,16 @@ async function update(args: string[]) {
   if (!latest) return fail(`cannot read ${dlBase(base)}/version.json`);
   // A swapped-in bundle whose registration never finished (.refresh-pending) is refreshed again at the same version.
   const repair = (pending() || !wasRenamed) && !newer(installed, latest.version);
-  if (!newer(latest.version, installed) && !repair) { if (!quiet) console.log(`up to date (${installed})`); return; }
+  const down = force && newer(installed, latest.version);
+  if (!newer(latest.version, installed) && !repair && !down) { if (!quiet) console.log(`up to date (${installed})`); return; }
   if (check) { console.log(!newer(latest.version, installed) ? `refresh pending for ${installed} (run: crossctl update)` : `update available: ${installed} → ${latest.version} (run: crossctl update)`); return; }
-  // cwd: the install dir, never the project (its bunfig.toml/.env); env: allowlisted (see installerEnv).
-  const env = { ...installerEnv(process.env, process.cwd()), CROSS_SHA256: latest.sha256 };
+  if (down && !confirm(`Install the older version ${latest.version} over ${installed}? Only do this on purpose: an old release can have fixed security holes.`))
+    return fail(`downgrade to ${latest.version} not confirmed`);
+  // cwd: the install dir, never the project (its bunfig.toml/.env); env: allowlisted (see installerEnv), plus the bun
+  // running this (the installer's release verifier runs on it) and what version.json said (checked against the signature).
+  const scrubbed = installerEnv(process.env, process.cwd());
+  const env: Record<string, string> = { ...scrubbed, PATH: `${dirname(process.execPath)}:${scrubbed.PATH ?? ""}`, CROSS_SHA256: latest.sha256, CROSS_VERSION: latest.version };
+  if (down) env.CROSS_ALLOW_DOWNGRADE = "1";
   // stderr to a file, not a pipe: a timed-out `claude` may leave children holding a pipe open long after the installer exits.
   const errFile = join(mkdtempSync(join(tmpdir(), "crossctl-")), "err");
   const p = Bun.spawn(["bash", join(import.meta.dir, "..", "..", "scripts", "install.sh"), "--refresh"], { cwd: dest, env, stdin: "ignore", stdout: "ignore", stderr: Bun.file(errFile) });
@@ -313,7 +363,7 @@ async function update(args: string[]) {
   let now = "";
   try { now = readVersion(); } catch {}
   if (now !== latest.version || pending()) { if (!quiet) console.log("another update is running; skipped"); return; }
-  console.log(installed === now ? `refreshed ${now}` : `updated ${installed} → ${now}`);
+  console.log(installed === now ? `refreshed ${now}` : newer(installed, now) ? `downgraded ${installed} → ${now}` : `updated ${installed} → ${now}`);
   // Local mode: the hub runs the new bundle's code from now on.
   const lp = localPaths(), lport = localPort(lp);
   if (lport !== null) await ensureLocalHub(lp, lport, true);
@@ -324,11 +374,12 @@ async function update(args: string[]) {
 }
 
 const [cmd, ...args] = process.argv.slice(2);
-if (cmd === "join") await join_(args);
+if (cmd === "join") await join_(args, process.cwd(), ENV_CODE);
 else if (cmd === "status") await status();
 else if (cmd === "recall") { await recall(); process.exit(0); }
 else if (cmd === "update") await update(args);
 else if (cmd === "local") await local(args);
 else if (cmd === "connect") await connect(args);
-else if (cmd === "learn-check") { learnCheck(); process.exit(0); }
+else if (cmd === "doctor") process.exit(args[0] === "--guard" ? guard() : await doctor());
+else if (cmd === "learn-check") { await learnCheck(); process.exit(0); }
 else die(USAGE, 2);

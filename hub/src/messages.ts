@@ -230,6 +230,7 @@ export const purge = (db: Db, now: number): number => {
   db.query("DELETE FROM approvals WHERE expires_at<?").run(now - PURGE_AFTER_MS);
   db.query("DELETE FROM audit WHERE action='tg_ignored' AND ts<?").run(now - 7 * 86_400_000);
   db.query("DELETE FROM kv WHERE key LIKE 'tg:%' AND json_extract(value,'$.expires')<?").run(now); // expired bot state
+  db.query("DELETE FROM staged WHERE expires_at<?").run(now); // batches nobody approved in time
   // Undeliverable mail: unacked, over 7 days old, to a peer revoked over 7 days ago (a rotation within 7 days lifts the
   // revocation and the peer still gets it).
   db.query(`DELETE FROM messages WHERE acked_at IS NULL AND created_at<?1

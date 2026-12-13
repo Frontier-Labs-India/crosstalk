@@ -4,7 +4,12 @@
 CROSS_REPO="${CROSS_REPO:-$(builtin cd -- "$(dirname -- "${BASH_SOURCE[0]:-${(%):-%x}}")/.." >/dev/null && pwd)}"
 # Pre-approved: the crosstalk tools except publish_note/supersede_note (R27: publishing always prompts), and reads inside the project only (R20). A peer message must not be able to make the
 # session read secrets elsewhere and send them out without a prompt, so secret paths are also denied outright.
-CROSS_ALLOWED="mcp__plugin_crosstalk_crosstalk__peers,mcp__plugin_crosstalk_crosstalk__inbox,mcp__plugin_crosstalk_crosstalk__send,mcp__plugin_crosstalk_crosstalk__reply,mcp__plugin_crosstalk_crosstalk__search_notes,mcp__plugin_crosstalk_crosstalk__get_note,Read(./**),Grep(./**)"
+# report_outcome is pre-allowed too: its detail is capped at 500 characters, secret-scanned on both sides and shown only to
+# the owner; it cannot set a default (R30: only the owner promotes); one outcome per peer per record, 30 per hour; records
+# it lifts to recommended stay hidden from get_standards unless asked for; a prompt per outcome would only breed fatigue.
+# stage_notes is pre-allowed: a staged batch is invisible to everyone and publishes nothing; publish_notes (never
+# pre-allowed, R27) commits it only after the user approves the listing the hub renders from that very batch.
+CROSS_ALLOWED="mcp__plugin_crosstalk_crosstalk__peers,mcp__plugin_crosstalk_crosstalk__inbox,mcp__plugin_crosstalk_crosstalk__send,mcp__plugin_crosstalk_crosstalk__reply,mcp__plugin_crosstalk_crosstalk__search_notes,mcp__plugin_crosstalk_crosstalk__get_note,mcp__plugin_crosstalk_crosstalk__get_standards,mcp__plugin_crosstalk_crosstalk__get_slots,mcp__plugin_crosstalk_crosstalk__report_outcome,mcp__plugin_crosstalk_crosstalk__stage_notes,Read(./**),Grep(./**)"
 CROSS_DENIED=""
 for _cross_t in Read Grep; do  # Glob is checked against Read rules (Claude Code warns that Glob(path) rules never match)
   for _cross_p in '~/.ssh/**' '~/.claude/channels/**' '~/.aws/**' '~/.config/**' '**/.env' '**/.env.*' '**/.npmrc' '**/.git/config' '**/*credentials*' '**/id_*' '**/*.pem' '**/*.key' '**/*.p12'; do
@@ -30,6 +35,8 @@ claudex() {
       printf 'crosstalk: local mode check failed (see the line above); starting anyway\n' >&2
     fi
   fi
+  # Version guard (crossctl doctor --guard, run with bun directly so it is never a shadowing function): one line when claude is newer than tested; refuses (exit 3) only when older than the minimum. CROSS_SKIP_VERSION_CHECK=1 skips it.
+  if [ "${CROSS_SKIP_VERSION_CHECK:-0}" != 1 ] && [ -f "$CROSS_REPO/plugin/bin/crossctl.ts" ]; then ( builtin cd "$HOME" && bun --no-env-file "$CROSS_REPO/plugin/bin/crossctl.ts" doctor --guard ) || { [ $? != 3 ] || return 1; }; fi
   CROSS_PROJECT_DIR="$PWD" CROSS_PLUGIN_ID=crosstalk@crosstalk claude --permission-mode default --dangerously-load-development-channels plugin:crosstalk@crosstalk --allowedTools "$CROSS_ALLOWED" --disallowedTools "$CROSS_DENIED" "$@"
 }
 # CROSS_PLUGIN_ID: the id loaded as the channel above. After the rename, the plugin stays inert in sessions started by a

@@ -1,4 +1,8 @@
-# On a v* tag: test, build the installer dist for the GitHub Release origin, publish it as release assets.
+# On a v* tag: test, build the installer dist for the GitHub Release origin, upload it as a DRAFT release (unsigned).
+# Signing is offline and manual: CI never holds the release key, and CI's bytes are never signed. The owner runs
+# scripts/release-publish.sh <tag> <commit-sha> <key> locally: it builds that commit from the owner's checkout,
+# compares with this draft, signs the local build, replaces the draft's assets with it and publishes (docs/RELEASING.md).
+# A draft is not served at releases/latest/download, so clients never see an unsigned release from here.
 # Assets (flat, served at <repo>/releases/latest/download/): install.sh, claude-cross.tar.gz (+ .sha256), version.json.
 # The legacy names are kept: 0.3.x installers fetch claude-cross.tar.gz and claude-cross.tar.gz.sha256.
 # Only the publish job holds a write token, and it runs no repo code: it uploads what the read-only build job made.
@@ -26,6 +30,10 @@ jobs:
         run: |
           v="$(sed -n 's/^ *"version": *"\([0-9.]*\)".*/\1/p' plugin/.claude-plugin/plugin.json)"
           [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME does not match plugin.json version $v" >&2; exit 1; }
+      - name: Release keys pinned
+        run: |
+          # an unsigned-forever release must not ship: the bundle has to pin the key its updates are checked against
+          bun -e 'const { parseKeys } = await import("./plugin/src/release.ts"); if (!parseKeys(await Bun.file("plugin/release-keys.json").text()).keys.length) { console.error("plugin/release-keys.json pins no key: run scripts/release-keygen.sh (docs/RELEASING.md)"); process.exit(1); }'
       - run: bun install --frozen-lockfile
       - run: bun test
       - name: Build dist
@@ -47,9 +55,9 @@ jobs:
         with:
           name: dist
           path: assets
-      - name: Publish release
+      - name: Upload draft release (unsigned; the owner signs and publishes it)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "crosstalk $GITHUB_REF_NAME" --generate-notes \
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "crosstalk $GITHUB_REF_NAME" --generate-notes \
             assets/install.sh assets/claude-cross.tar.gz assets/claude-cross.tar.gz.sha256 assets/version.json

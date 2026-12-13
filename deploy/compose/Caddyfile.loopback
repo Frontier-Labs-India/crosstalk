@@ -1,0 +1,37 @@
+# crosstalk hub behind a TLS terminator on the same host or VM (cloudflared, tailscale serve, Fly's or Railway's proxy):
+# plain HTTP here, so it must only be reachable from that terminator (compose.loopback.yaml publishes it on 127.0.0.1;
+# the single-container image in deploy/fly/ sits behind the platform's HTTPS proxy). The client address comes from the
+# terminator's header ({$CLIENT_IP_HEADER}), so the hub's per-address caps count real clients instead of the terminator.
+# That header is honoured only from the sources declared in TRUSTED_PROXIES (e.g. private_ranges); undeclared, the
+# range is a documentation address no peer ever has, so any client-sent header is ignored and the socket address counts.
+# X-Forwarded-For is read right to left (strict): entries a client prepended are never taken.
+{
+	admin off
+	servers {
+		trusted_proxies static {$TRUSTED_PROXIES:192.0.2.255/32}
+		trusted_proxies_strict
+		client_ip_headers {$CLIENT_IP_HEADER:X-Forwarded-For}
+	}
+}
+:{$PORT:80} {
+	header {
+		X-Content-Type-Options nosniff
+		-Server
+	}
+	@dist path /install.sh /dl/*
+	handle @dist {
+		root * /srv/dist
+		header /install.sh Cache-Control "no-cache"
+		header /dl/version.json Cache-Control "no-cache"
+		header /dl/claude-cross.tar.gz.sha256 Cache-Control "no-cache"
+		file_server
+	}
+	handle {
+		request_body {
+			max_size 128KB
+		}
+		reverse_proxy {$HUB_UPSTREAM:hub:47800} {
+			header_up X-Real-IP {client_ip}
+		}
+	}
+}

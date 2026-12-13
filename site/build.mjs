@@ -1,17 +1,22 @@
 #!/usr/bin/env node
-// Builds site/public from site/src: stamps SITE_URL and the install commands into the page, FAQ (visible and JSON-LD
-// from one list), 404, sitemap, robots, CNAME and manifest. No dependencies. `node site/build.mjs --check` also asserts
-// the SEO limits, that no other origin appears in the served files, and the page weight budget.
-import { readFileSync, writeFileSync, readdirSync, statSync, mkdtempSync, cpSync, rmSync, existsSync } from "node:fs";
+// Builds site/public from site/src and site/docs: stamps SITE_URL and the install commands into the home page, FAQ
+// (visible and JSON-LD from one list), the docs pages (site/docs/*.md through site/md.mjs), 404, sitemap, robots,
+// llms.txt, llms-full.txt, .well-known/security.txt, CNAME and manifest. Optional verification tags and analytics come
+// from site/config.json (null = off). No dependencies. `bun site/build.mjs --check` also asserts the SEO limits, links,
+// JSON-LD, that no other origin appears in the served files, that no page loads anything from another origin unless
+// config.json says so, and the page weight budget.
+import { readFileSync, writeFileSync, readdirSync, statSync, mkdtempSync, mkdirSync, cpSync, rmSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { convert, esc, frontMatter, inline } from "./md.mjs";
 
 // ---- settings -------------------------------------------------------------------------------------------------------
 const SITE_URL = "https://crosstalk.frontier-labs.in";
 const REPO = "https://github.com/Frontier-Labs-India/crosstalk";
+const BRANCH = "main"; // the public repository's branch (scripts/export-public.sh), for edit and blob links
 // The page's host also serves the installer: the build runs scripts/build-dist.sh --base SITE_URL and copies install.sh
 // and dl/ into public/ (gitignored: the tarball embeds the commit id). Run with no invite code it starts local mode, and
 // updates are pinned to SITE_URL (a bare origin, so the bundle lives under /dl).
@@ -25,9 +30,13 @@ docker compose up -d
 docker compose exec hub crossctl-admin invite laptop`;
 const TITLE = "crosstalk: Claude Code sessions across machines, talking";
 const DESCRIPTION = "Open-source Claude Code plugin: sessions in different projects and on different machines message each other, share notes and ask you first. Self-hosted.";
-const ALLOWED_ORIGINS = [SITE_URL, "https://github.com", "https://schema.org", "http://www.w3.org", "http://scripts.sil.org", "https://github.com/ateliertriay", "https://openfontlicense.org", "http://www.sitemaps.org"];
-const BUDGET = 300 * 1024; // bytes, the page and its assets: not og.png (link previews only), install.sh or dl/
+const HOME_UPDATED = "2026-12-13"; // lastmod of / in the sitemap: change it with the page
+const SECURITY_EXPIRES = "2027-12-13T00:00:00.000Z"; // security.txt Expires; --check fails once it is under 30 days away
+// Origins allowed to appear as text (links, schema ids) in served files. Loading anything from them is checked apart.
+const ALLOWED_ORIGINS = [SITE_URL, "https://github.com", "https://schema.org", "http://www.w3.org", "http://scripts.sil.org", "https://openfontlicense.org", "http://www.sitemaps.org", "https://code.claude.com/docs/", "https://bun.sh", "https://llmstxt.org"];
+const BUDGET = 300 * 1024; // bytes per page: the HTML and everything it loads, not og.png (link previews only)
 const DIST = ["install.sh", "dl"]; // installer files copied from build-dist.sh, outside the budget and origin checks
+const GROUPS = ["Start", "Use", "Reference", "Compare"]; // docs side nav, in this order
 
 const FAQ = [
   ["Does crosstalk need a server?", "Not on one machine: local mode runs a hub on 127.0.0.1 for the sessions on that machine. To connect several machines you run a small hub on a server you control, with Docker Compose or the bare-server script. A hosted hub is planned but not available yet."],
@@ -35,6 +44,7 @@ const FAQ = [
   ["Can a message from another session make mine do anything?", "No more than you allow. Peer messages are marked as untrusted input from another agent, not instructions from you. claudex runs Claude Code in default permission mode, so anything that needs permission still asks you, in the terminal or on Telegram. Do not combine crosstalk with --dangerously-skip-permissions or bypass mode."],
   ["How do I share knowledge between Claude Code projects?", "Sessions publish notes (a learning, finding or snippet) after you approve each one, and search notes from other projects before solving a problem again. You can promote a note to a practice; the practices most relevant to a project are recalled when its sessions start. Notes that look like they contain secrets are refused."],
   ["How do Telegram approvals work?", "Connect a Telegram bot to your hub. Each permission prompt of a crosstalk session is sent to your private chat with Allow and Deny buttons. The bot also lets you invite and link machines, list them, and /ask a machine a question. It acts only on messages from you in that chat."],
+  ["How is crosstalk different from Claude Code's built-in cross-session messaging?", "Claude Code can message your other sessions itself: over a local socket on one machine, and through Anthropic's servers with Remote Control between your machines. crosstalk sends messages through a hub you run, links sessions under different Claude accounts, lets only the machines you link reach each other, and adds shared notes and approvals on your phone. If all your sessions are yours and you need only messages, the built-in feature may be enough."],
   ["Do I need Telegram?", "No. Without it, permission prompts stay in the terminal as usual and you administer the hub with the crossctl-admin command on the server."],
   ["Is crosstalk open source?", "Yes, under the Apache-2.0 licence. The plugin, the hub and the installer are in one repository on GitHub, so you can read, run and change all of it."],
   ["Is crosstalk made by Anthropic?", "No. crosstalk is an independent plugin by Frontier Labs that works with Claude Code. It is not affiliated with or endorsed by Anthropic."],
@@ -43,81 +53,321 @@ const FAQ = [
   ["How does it stay up to date?", "claudex checks for a newer version before it starts Claude Code, verifies the download against its SHA-256 and keeps the installed version if anything fails. Updates come only from the origin the installer was downloaded from. Set CROSS_AUTO_UPDATE=0 to turn it off."],
 ];
 
-// ---- build ----------------------------------------------------------------------------------------------------------
-const dir = dirname(fileURLToPath(import.meta.url)), src = join(dir, "src"), pub = join(dir, "public");
-const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+// ---- shared pieces --------------------------------------------------------------------------------------------------
+const dir = dirname(fileURLToPath(import.meta.url)), src = join(dir, "src"), pub = join(dir, "public"), docsDir = join(dir, "docs"), root = join(dir, "..");
 const read = (f) => readFileSync(join(src, f), "utf8");
 const minCss = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s*\n\s*/g, "").replace(/\s*([{};,>])\s*/g, "$1").replace(/;}/g, "}");
 const minJs = (s) => s.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("//")).join("\n");
+const fill = (html, vars) => html.replace(/{{(\w+)}}/g, (m, k) => { if (!(k in vars)) throw new Error(`unfilled ${m}`); return vars[k]; });
+const ld = (o) => JSON.stringify(o).replace(/</g, "\\u003c");
+const VERSION = JSON.parse(readFileSync(join(root, "plugin/.claude-plugin/plugin.json"), "utf8")).version;
 
 const LOGO = `<svg viewBox="0 0 34 22" aria-hidden="true"><path d="M1 17C9 17 9 5 17 5s8 12 16 12" fill="none" stroke="#2f55e8" stroke-width="3.2" stroke-linecap="round"/><path d="M1 5c8 0 8 12 16 12S25 5 33 5" fill="none" stroke="#f0a202" stroke-width="3.2" stroke-linecap="round"/></svg>`;
-
 const org = { "@type": "Organization", "@id": `${SITE_URL}/#org`, name: "Frontier Labs", url: SITE_URL, sameAs: ["https://github.com/Frontier-Labs-India"] };
-const jsonld = {
-  "@context": "https://schema.org",
-  "@graph": [
-    org,
-    { "@type": "WebSite", "@id": `${SITE_URL}/#site`, url: `${SITE_URL}/`, name: "crosstalk", publisher: { "@id": org["@id"] } },
-    {
-      "@type": "SoftwareApplication", name: "crosstalk", url: `${SITE_URL}/`, description: DESCRIPTION,
-      applicationCategory: "DeveloperApplication", applicationSubCategory: "Claude Code plugin", operatingSystem: "Linux, macOS, Windows (WSL)",
-      downloadUrl: REPO, license: LICENSE_URL, isAccessibleForFree: true, image: `${SITE_URL}/og.png`, author: { "@id": org["@id"] }, publisher: { "@id": org["@id"] },
-      offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
-      featureList: ["Messaging between Claude Code sessions on multiple machines", "Threads with turn limits and at-least-once delivery", "Shared knowledge notes with search and recall at session start", "Telegram approvals of permission prompts", "Telegram admin bot with /invite, /peers and /ask", "Self-hosted hub with Docker Compose, local mode with no server"],
-    },
-    { "@type": "FAQPage", mainEntity: FAQ.map(([q, a]) => ({ "@type": "Question", name: q, acceptedAnswer: { "@type": "Answer", text: a } })) },
-  ],
-};
+const site = { "@type": "WebSite", "@id": `${SITE_URL}/#site`, url: `${SITE_URL}/`, name: "crosstalk", publisher: { "@id": org["@id"] } };
+const app = { "@type": "SoftwareApplication", "@id": `${SITE_URL}/#app`, name: "crosstalk", softwareVersion: VERSION, url: `${SITE_URL}/` };
 
-const faqHtml = FAQ.map(([q, a]) => `<details><summary>${esc(q)}</summary><p>${esc(a)}</p></details>`).join("\n  ");
-const fill = (html, vars) => html.replace(/{{(\w+)}}/g, (m, k) => { if (!(k in vars)) throw new Error(`unfilled ${m}`); return vars[k]; });
-const vars = {
-  TITLE: esc(TITLE), DESCRIPTION: esc(DESCRIPTION), SITE_URL, REPO, LICENSE_URL, INSTALL_CMD: esc(INSTALL_CMD), INSTALL_HTML: esc(INSTALL_CMD).replace("://", "://<wbr>").replace("/install.sh", "<wbr>/install.sh"), HUB_CMD: esc(HUB_CMD), LOGO,
-  FAQ: faqHtml, JSONLD: JSON.stringify(jsonld).replace(/</g, "\\u003c"), CSS: minCss(read("style.css")), JS: minJs(read("main.js")),
-};
-const out = (f, s) => writeFileSync(join(pub, f), s);
-out("index.html", fill(read("index.html"), vars));
-out("404.html", fill(read("404.html"), { ...vars, CSS: minCss(read("style.css")) }));
-out("sitemap.xml", `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url><loc>${SITE_URL}/</loc><changefreq>weekly</changefreq></url>\n</urlset>\n`);
-out("robots.txt", `User-agent: *\nAllow: /\n\nSitemap: ${SITE_URL}/sitemap.xml\n`);
-out("CNAME", new URL(SITE_URL).host + "\n");
-out("site.webmanifest", JSON.stringify({ name: "crosstalk", short_name: "crosstalk", start_url: "/", display: "browser", background_color: "#eef1f5", theme_color: "#eef1f5", icons: [{ src: "/icon-192.png", sizes: "192x192", type: "image/png" }, { src: "/icon-512.png", sizes: "512x512", type: "image/png" }] }, null, 2) + "\n");
+// config.json: optional search-console verification tags and one analytics script, all off (null) by default.
+export function extraHead(cfg) {
+  const out = [];
+  if (cfg.googleSiteVerification) out.push(`<meta name="google-site-verification" content="${esc(String(cfg.googleSiteVerification))}">`);
+  if (cfg.bingSiteVerification) out.push(`<meta name="msvalidate.01" content="${esc(String(cfg.bingSiteVerification))}">`);
+  if (cfg.analyticsSrc) {
+    const u = new URL(cfg.analyticsSrc);
+    if (u.protocol !== "https:") throw new Error("config.json analyticsSrc must be https://");
+    const attrs = Object.entries(cfg.analyticsAttributes ?? {}).map(([k, v]) => {
+      if (!/^data-[a-z0-9-]+$/.test(k)) throw new Error(`config.json analyticsAttributes: ${k} is not a data-* attribute`);
+      return ` ${k}="${esc(String(v))}"`;
+    }).join("");
+    out.push(`<script defer src="${esc(u.href)}"${attrs}></script>`);
+  }
+  return out.join("\n");
+}
+
+function head({ title, description, path, type = "article", jsonld, robots, cfg }) {
+  const url = SITE_URL + path;
+  return [
+    `<meta charset="utf-8">`, `<meta name="viewport" content="width=device-width, initial-scale=1">`,
+    `<title>${esc(title)}</title>`, `<meta name="description" content="${esc(description)}">`,
+    robots ? `<meta name="robots" content="${robots}">` : `<link rel="canonical" href="${url}">`,
+    `<meta name="color-scheme" content="light dark">`,
+    `<meta name="theme-color" content="#eef1f5" media="(prefers-color-scheme: light)">`, `<meta name="theme-color" content="#141a2b" media="(prefers-color-scheme: dark)">`,
+    `<meta property="og:type" content="${type}">`, `<meta property="og:site_name" content="crosstalk">`,
+    `<meta property="og:title" content="${esc(title)}">`, `<meta property="og:description" content="${esc(description)}">`,
+    `<meta property="og:url" content="${url}">`, `<meta property="og:image" content="${SITE_URL}/og.png">`,
+    `<meta property="og:image:width" content="1200">`, `<meta property="og:image:height" content="630">`,
+    `<meta property="og:image:alt" content="Two Claude Code terminals, on a laptop and a server, exchanging a message through a crosstalk hub.">`,
+    `<meta name="twitter:card" content="summary_large_image">`, `<meta name="twitter:title" content="${esc(title)}">`,
+    `<meta name="twitter:description" content="${esc(description)}">`, `<meta name="twitter:image" content="${SITE_URL}/og.png">`,
+    `<link rel="icon" href="/favicon.ico" sizes="32x32">`, `<link rel="icon" href="/favicon.svg" type="image/svg+xml">`,
+    `<link rel="apple-touch-icon" href="/apple-touch-icon.png">`, `<link rel="manifest" href="/site.webmanifest">`,
+    `<link rel="preload" href="/assets/bricolage.woff2" as="font" type="font/woff2" crossorigin>`,
+    `<style>${minCss(read("base.css") + read("docs.css"))}</style>`,
+    jsonld ? `<script type="application/ld+json">${ld(jsonld)}</script>` : "",
+    extraHead(cfg),
+  ].filter(Boolean).join("\n");
+}
+
+const top = (current) => `<header class="top wrap">
+  <a class="brand" href="/" aria-label="crosstalk home">${LOGO}<span>crosstalk</span></a>
+  <nav aria-label="Main">
+    <a class="keep" href="/docs/"${current === "/docs/" ? ' aria-current="page"' : ""}>Docs</a>
+    <a href="/docs/getting-started/"${current === "/docs/getting-started/" ? ' aria-current="page"' : ""}>Getting started</a>
+    <a href="/docs/cookbook/"${current === "/docs/cookbook/" ? ' aria-current="page"' : ""}>Cookbook</a>
+    <a href="/docs/troubleshooting/"${current === "/docs/troubleshooting/" ? ' aria-current="page"' : ""}>Troubleshooting</a>
+    <a class="gh" href="${REPO}">GitHub</a>
+  </nav>
+</header>`;
+
+const FOOT = `<footer class="foot wrap">
+  <p class="brand">${LOGO}<span>crosstalk</span></p>
+  <nav class="foot-nav" aria-label="Footer"><a href="/docs/">Docs</a><a href="/docs/getting-started/">Getting started</a><a href="/docs/cookbook/">Cookbook</a><a href="/docs/troubleshooting/">Troubleshooting</a><a href="/docs/security/">Security model</a><a href="${REPO}/blob/${BRANCH}/CHANGELOG.md">Changelog</a><a href="${REPO}/blob/${BRANCH}/SECURITY.md">Report a vulnerability</a><a href="${REPO}">GitHub</a></nav>
+  <p>A plugin for Claude Code, by Frontier Labs. Open source under the Apache-2.0 licence: <a href="${REPO}">source on GitHub</a>, <a href="${LICENSE_URL}">LICENSE</a>.</p>
+  <p class="legal">Claude and Claude Code are products of Anthropic. crosstalk is an independent project and is not affiliated with or endorsed by Anthropic.</p>
+</footer>`;
+
+// ---- docs -----------------------------------------------------------------------------------------------------------
+function loadDocs() {
+  const pages = readdirSync(docsDir).filter((f) => f.endsWith(".md")).map((file) => {
+    const { meta, body } = frontMatter(readFileSync(join(docsDir, file), "utf8"));
+    for (const k of ["title", "description", "group", "order", "schema", "updated"]) if (!meta[k]) throw new Error(`${file}: no ${k}`);
+    if (!GROUPS.includes(meta.group)) throw new Error(`${file}: group ${meta.group}`);
+    const name = file.replace(/\.md$/, "");
+    return { file, name, body, meta, order: +meta.order, path: name === "index" ? "/docs/" : `/docs/${name}/`, h1: meta.h1 || meta.title, ...convert(body) };
+  });
+  return pages.sort((a, b) => a.order - b.order);
+}
+
+const DATE = (d) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+
+function docJsonLd(p, pages) {
+  const url = SITE_URL + p.path;
+  const crumbs = [["crosstalk", `${SITE_URL}/`], ["Docs", `${SITE_URL}/docs/`], ...(p.name === "index" ? [] : [[p.h1, url]])];
+  const base = { name: p.h1, headline: p.h1, description: p.meta.description, url, inLanguage: "en", dateModified: p.meta.updated, author: { "@id": org["@id"] }, publisher: { "@id": org["@id"] }, isPartOf: { "@id": site["@id"] }, about: { "@id": app["@id"] } };
+  // HowTo steps are the h2 sections the front matter lists in `steps`; FAQ entries are every h2 section.
+  const wanted = p.meta.steps?.split(",").map((x) => x.trim());
+  const steps = p.sections.filter((s) => s.level === 2 && (!wanted || wanted.includes(s.id)));
+  if (wanted && steps.length !== wanted.length) throw new Error(`${p.file}: steps names a missing section`);
+  const main = {
+    TechArticle: () => ({ "@type": "TechArticle", ...base }),
+    HowTo: () => ({ "@type": "HowTo", ...base, step: steps.map((s, i) => ({ "@type": "HowToStep", position: i + 1, name: s.title, url: `${url}#${s.id}`, text: s.text.slice(0, 600) })) }),
+    FAQPage: () => ({ "@type": "FAQPage", ...base, mainEntity: steps.map((s) => ({ "@type": "Question", name: s.title, acceptedAnswer: { "@type": "Answer", text: s.text } })) }),
+    CollectionPage: () => ({ "@type": "CollectionPage", ...base, hasPart: pages.filter((q) => q !== p).map((q) => ({ "@type": "TechArticle", name: q.h1, url: SITE_URL + q.path })) }),
+  }[p.meta.schema];
+  if (!main) throw new Error(`${p.file}: schema ${p.meta.schema}`);
+  return { "@context": "https://schema.org", "@graph": [org, site, app, main(), { "@type": "BreadcrumbList", itemListElement: crumbs.map(([name, item], i) => ({ "@type": "ListItem", position: i + 1, name, item })) }] };
+}
+
+function renderDoc(p, i, pages, cfg) {
+  const side = GROUPS.map((g) => `<h2>${g}</h2><ul>${pages.filter((q) => q.meta.group === g).map((q) => `<li><a href="${q.path}"${q === p ? ' aria-current="page"' : ""}>${esc(q.name === "index" ? "Overview" : q.h1.replace(/^crosstalk /, ""))}</a></li>`).join("")}</ul>`).join("\n");
+  const tocH = p.headings.filter((h) => h.level === 2);
+  const toc = tocH.length >= 3 ? `<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul>${tocH.map((h) => `<li><a href="#${h.id}">${esc(h.text)}</a></li>`).join("")}</ul></nav>` : "";
+  const crumbs = `<ol><li><a href="/">crosstalk</a></li>${p.name === "index" ? `<li aria-current="page">Docs</li>` : `<li><a href="/docs/">Docs</a></li><li aria-current="page">${esc(p.h1)}</li>`}</ol>`;
+  const prev = pages[i - 1], next = pages[i + 1];
+  const pager = `<nav class="pager" aria-label="Previous and next">${prev ? `<a class="prev" href="${prev.path}" rel="prev"><span>Previous</span>${esc(prev.h1)}</a>` : ""}${next ? `<a class="next" href="${next.path}" rel="next"><span>Next</span>${esc(next.h1)}</a>` : ""}</nav>`;
+  let content = p.html;
+  if (p.name === "index") content += GROUPS.map((g) => `<h2 id="${g.toLowerCase()}">${g}</h2><ul class="cards">${pages.filter((q) => q.meta.group === g && q !== p).map((q) => `<li><a href="${q.path}"><b>${esc(q.h1)}</b><span>${esc(q.meta.description)}</span></a></li>`).join("")}</ul>`).join("\n");
+  // The summary under the h1 is the meta description: one source for what the page claims to cover.
+  return fill(read("doc.html"), {
+    HEAD: head({ title: p.meta.title, description: p.meta.description, path: p.path, type: p.name === "index" ? "website" : "article", jsonld: docJsonLd(p, pages), cfg }),
+    TOP: top(p.path), TOC_CLASS: toc ? " toc-on" : "", SIDE: side, CRUMBS: crumbs, H1: esc(p.h1), SUMMARY: inline(p.meta.description),
+    CONTENT: content, PAGER: pager, TOC: toc, UPDATED: p.meta.updated, UPDATED_TEXT: DATE(p.meta.updated), VERSION,
+    EDIT: `${REPO}/edit/${BRANCH}/site/docs/${p.file}`, FOOT, JS: minJs(read("copy.js")),
+  });
+}
+
+// ---- every served file, as { path: content } -------------------------------------------------------------------------
+export function render(cfg) {
+  const files = {};
+  const homeLd = {
+    "@context": "https://schema.org",
+    "@graph": [
+      org, site,
+      {
+        ...app, description: DESCRIPTION,
+        applicationCategory: "DeveloperApplication", applicationSubCategory: "Claude Code plugin", operatingSystem: "Linux, macOS, Windows (WSL)",
+        downloadUrl: REPO, license: LICENSE_URL, isAccessibleForFree: true, image: `${SITE_URL}/og.png`, author: { "@id": org["@id"] }, publisher: { "@id": org["@id"] },
+        offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+        featureList: ["Messaging between Claude Code sessions on multiple machines", "Threads with turn limits and at-least-once delivery", "Shared knowledge notes with search and recall at session start", "Telegram approvals of permission prompts", "Telegram admin bot with /invite, /peers and /ask", "Self-hosted hub with Docker Compose, local mode with no server"],
+      },
+      { "@type": "FAQPage", mainEntity: FAQ.map(([q, a]) => ({ "@type": "Question", name: q, acceptedAnswer: { "@type": "Answer", text: a } })) },
+    ],
+  };
+  files["index.html"] = fill(read("index.html"), {
+    TITLE: esc(TITLE), DESCRIPTION: esc(DESCRIPTION), SITE_URL, REPO, LICENSE_URL, INSTALL_CMD: esc(INSTALL_CMD), INSTALL_HTML: esc(INSTALL_CMD).replace("://", "://<wbr>").replace("/install.sh", "<wbr>/install.sh"), HUB_CMD: esc(HUB_CMD), LOGO,
+    FAQ: FAQ.map(([q, a]) => `<details><summary>${esc(q)}</summary><p>${esc(a)}</p></details>`).join("\n  "), JSONLD: ld(homeLd),
+    CSS: minCss(read("base.css") + read("style.css")), JS: minJs(read("copy.js") + read("main.js")), EXTRA_HEAD: extraHead(cfg), FOOT,
+  });
+  files["404.html"] = fill(read("404.html"), { HEAD: head({ title: "Page not found | crosstalk", description: "This page does not exist. The crosstalk docs explain how to install, use and troubleshoot it.", path: "/404.html", robots: "noindex", type: "website", cfg }), TOP: top(""), FOOT });
+
+  const pages = loadDocs();
+  pages.forEach((p, i) => { files[p.path.slice(1) + "index.html"] = renderDoc(p, i, pages, cfg); });
+
+  const urls = [[`${SITE_URL}/`, HOME_UPDATED], ...pages.map((p) => [SITE_URL + p.path, p.meta.updated])];
+  files["sitemap.xml"] = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map(([u, d]) => `  <url><loc>${u}</loc><lastmod>${d}</lastmod></url>`).join("\n")}\n</urlset>\n`;
+  files["robots.txt"] = `User-agent: *\nAllow: /\n\nSitemap: ${SITE_URL}/sitemap.xml\n`;
+  files["CNAME"] = new URL(SITE_URL).host + "\n";
+  files[".nojekyll"] = ""; // GitHub Pages: serve .well-known as is
+  files["site.webmanifest"] = JSON.stringify({ name: "crosstalk", short_name: "crosstalk", start_url: "/", display: "browser", background_color: "#eef1f5", theme_color: "#eef1f5", icons: [{ src: "/icon-192.png", sizes: "192x192", type: "image/png" }, { src: "/icon-512.png", sizes: "512x512", type: "image/png" }] }, null, 2) + "\n";
+  files[".well-known/security.txt"] = `Contact: ${REPO}/security/advisories/new\nExpires: ${SECURITY_EXPIRES}\nPreferred-Languages: en\nCanonical: ${SITE_URL}/.well-known/security.txt\nPolicy: ${REPO}/blob/${BRANCH}/SECURITY.md\n`;
+
+  // llms.txt (https://llmstxt.org): what crosstalk is, the facts that matter, and the docs as markdown-friendly links.
+  const facts = [
+    `Version ${VERSION}, Apache-2.0, by Frontier Labs. Source: ${REPO}`,
+    "A plugin for Claude Code (not made or endorsed by Anthropic). Sessions start with the claudex launcher, which loads crosstalk as a development channel (an experimental Claude Code feature; a warning to confirm per launch) in default permission mode.",
+    `Install: ${INSTALL_CMD} (Linux, macOS, Windows through WSL; needs Claude Code; installs Bun if missing). With no invite code it starts local mode: a hub on 127.0.0.1:47801 for the projects on that machine.`,
+    "Several machines: run your own hub (Docker Compose behind Caddy with automatic HTTPS, or deploy/install-hub.sh on Debian/Ubuntu). Messages and notes stay in its SQLite database.",
+    "Session tools: peers, inbox, send, reply, search_notes, get_note, publish_note and supersede_note (the last two always ask the user).",
+    "Messages are stored until acknowledged (at least once, in order); a thread pauses at 20 turns until the owner resumes it. Peers reach only peers the owner linked.",
+    "Notes: learning, finding or snippet, with private/linked/all visibility; the owner promotes notes to practices; a new session gets the titles of up to 10 relevant practices as untrusted reference. Likely secrets are refused.",
+    "Optional Telegram bot on the hub: permission prompts with Allow/Deny, /invite, /peers, /ask, /link, /rotate, /revoke and more; acts only on the owner's private chat.",
+    "Peer messages are untrusted input. Never combine claudex with --dangerously-skip-permissions or bypassPermissions.",
+    "Not released yet (roadmap): the evolving playbook, hosted hubs, Claude Code version tracking in claudex.",
+  ];
+  const docLinks = pages.map((p) => `- [${p.h1}](${SITE_URL}${p.path}): ${p.meta.description}`);
+  files["llms.txt"] = `# crosstalk\n\n> ${DESCRIPTION}\n\n## Key facts\n\n${facts.map((f) => `- ${f}`).join("\n")}\n\n## Docs\n\n${docLinks.join("\n")}\n\n## Optional\n\n- [Full docs in one file](${SITE_URL}/llms-full.txt)\n- [Command and path reference](${REPO}/blob/${BRANCH}/docs/REFERENCE.md)\n- [Changelog](${REPO}/blob/${BRANCH}/CHANGELOG.md)\n- [Security policy](${REPO}/blob/${BRANCH}/SECURITY.md)\n`;
+  files["llms-full.txt"] = `# crosstalk documentation\n\n> ${DESCRIPTION}\n\n${facts.map((f) => `- ${f}`).join("\n")}\n\n` +
+    pages.map((p) => `---\n\n# ${p.h1}\n\nSource: ${SITE_URL}${p.path}\n\n${p.meta.description}\n\n${p.body.trim()}\n`).join("\n");
+  return files;
+}
+
+// ---- build ----------------------------------------------------------------------------------------------------------
+const config = JSON.parse(readFileSync(join(dir, "config.json"), "utf8"));
+const built = render(config);
+for (const [f, s] of Object.entries(built)) { mkdirSync(dirname(join(pub, f)), { recursive: true }); writeFileSync(join(pub, f), s); }
 // installer files, as the hub serves them: /install.sh and /dl/{claude-cross.tar.gz,.sha256,version.json}
-const root = join(dir, ".."), tmp = mkdtempSync(join(tmpdir(), "crosstalk-dist-"));
+const tmp = mkdtempSync(join(tmpdir(), "crosstalk-dist-"));
 try {
   execFileSync("bash", [join(root, "scripts/build-dist.sh"), "--base", SITE_URL, "--hub", "none", tmp], { stdio: ["ignore", "ignore", "inherit"] });
   for (const f of DIST) { rmSync(join(pub, f), { recursive: true, force: true }); cpSync(join(tmp, f), join(pub, f), { recursive: true }); }
 } finally { rmSync(tmp, { recursive: true, force: true }); }
-console.log("built site/public");
+console.log(`built site/public (${Object.keys(built).filter((f) => f.endsWith(".html")).length} pages)`);
 
 // ---- check ----------------------------------------------------------------------------------------------------------
+// Resources a page loads (not links it offers): script/img/iframe/source/video/audio/embed src and srcset, stylesheet,
+// preload, icon and manifest links, and url() in inline CSS.
+export function loads(html) {
+  const out = [];
+  for (const [tag] of html.matchAll(/<(script|img|iframe|source|video|audio|embed|track)\b[^>]*>/gi))
+    for (const [, , v] of tag.matchAll(/\s(src|srcset)="([^"]*)"/gi)) out.push(...v.split(",").map((s) => s.trim().split(/\s+/)[0]));
+  for (const [tag] of html.matchAll(/<link\b[^>]*>/gi))
+    if (/\srel="[^"]*\b(stylesheet|preload|modulepreload|prefetch|preconnect|dns-prefetch|icon|apple-touch-icon|manifest)\b/i.test(tag)) out.push(/\shref="([^"]*)"/i.exec(tag)?.[1] ?? "");
+  for (const [style] of html.matchAll(/<style[^>]*>[\s\S]*?<\/style>/gi)) for (const [, u] of style.matchAll(/url\(\s*["']?([^"')]+)/g)) out.push(u);
+  return out.filter((u) => u !== undefined);
+}
+const external = (u) => !(u.startsWith("/") && !u.startsWith("//")) && !u.startsWith("data:") && !u.startsWith("#");
+
 if (process.argv.includes("--check")) {
-  const fails = [];
-  if (TITLE.length >= 60) fails.push(`title is ${TITLE.length} chars`);
-  if (DESCRIPTION.length >= 160) fails.push(`description is ${DESCRIPTION.length} chars`);
+  const fails = [], fail = (m) => fails.push(m);
   const files = (d) => readdirSync(d).flatMap((f) => (statSync(join(d, f)).isDirectory() ? files(join(d, f)) : [join(d, f)]));
-  let total = 0;
+  const rel = (f) => f.slice(pub.length + 1);
+  const all = files(pub).filter((f) => !DIST.some((d) => f.startsWith(join(pub, d))));
+  const htmls = all.filter((f) => f.endsWith(".html"));
+  const pages = loadDocs();
+
+  // installer
   const dl = join(pub, "dl"), need = ["install.sh", "dl/claude-cross.tar.gz", "dl/claude-cross.tar.gz.sha256", "dl/version.json"];
-  for (const f of need) if (!existsSync(join(pub, f))) fails.push(`missing ${f}`);
+  for (const f of need) if (!existsSync(join(pub, f))) fail(`missing ${f}`);
   if (!fails.length) {
-    const plugin = JSON.parse(readFileSync(join(root, "plugin/.claude-plugin/plugin.json"), "utf8")).version;
     const ver = JSON.parse(readFileSync(join(dl, "version.json"), "utf8"));
     const sha = createHash("sha256").update(readFileSync(join(dl, "claude-cross.tar.gz"))).digest("hex");
-    if (ver.version !== plugin) fails.push(`dl/version.json is ${ver.version}, plugin.json is ${plugin}`);
-    if (ver.sha256 !== sha) fails.push("dl/version.json sha256 does not match claude-cross.tar.gz");
-    if (readFileSync(join(dl, "claude-cross.tar.gz.sha256"), "utf8").split(" ")[0] !== sha) fails.push("dl/claude-cross.tar.gz.sha256 does not match");
-    if (!readFileSync(join(pub, "install.sh"), "utf8").includes(`BASE="\${CROSS_BASE:-${SITE_URL}}"`)) fails.push(`install.sh does not default to ${SITE_URL}`);
-    console.log(`installer: plugin ${plugin}, tarball ${(statSync(join(dl, "claude-cross.tar.gz")).size / 1024).toFixed(1)} KB`);
+    if (ver.version !== VERSION) fail(`dl/version.json is ${ver.version}, plugin.json is ${VERSION}`);
+    if (ver.sha256 !== sha) fail("dl/version.json sha256 does not match claude-cross.tar.gz");
+    if (readFileSync(join(dl, "claude-cross.tar.gz.sha256"), "utf8").split(" ")[0] !== sha) fail("dl/claude-cross.tar.gz.sha256 does not match");
+    if (!readFileSync(join(pub, "install.sh"), "utf8").includes(`BASE="\${CROSS_BASE:-${SITE_URL}}"`)) fail(`install.sh does not default to ${SITE_URL}`);
+    console.log(`installer: plugin ${VERSION}, tarball ${(statSync(join(dl, "claude-cross.tar.gz")).size / 1024).toFixed(1)} KB`);
   }
-  for (const f of files(pub)) {
-    if (DIST.some((d) => f.startsWith(join(pub, d)))) continue;
-    if (!f.endsWith("og.png")) total += statSync(f).size;
+
+  // pages: count, titles, descriptions, canonicals, social tags, JSON-LD
+  const indexable = htmls.filter((f) => !f.endsWith("404.html"));
+  const expected = 1 + pages.length;
+  if (indexable.length !== expected) fail(`${indexable.length} indexable pages, expected ${expected} (home + ${pages.length} docs)`);
+  if (pages.length < 11) fail(`only ${pages.length} docs pages`);
+  const seen = { title: new Map(), description: new Map() };
+  const ids = new Map(); // html file -> set of ids
+  for (const f of htmls) {
+    const h = readFileSync(f, "utf8"), r = rel(f);
+    ids.set(r, new Set([...h.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1])));
+    const title = /<title>([^<]*)<\/title>/.exec(h)?.[1], desc = /<meta name="description" content="([^"]*)"/.exec(h)?.[1];
+    if (!title) fail(`${r}: no title`); else if (title.length >= 60) fail(`${r}: title is ${title.length} chars`);
+    if (!desc) fail(`${r}: no description`); else if (desc.length >= 160) fail(`${r}: description is ${desc.length} chars`);
+    for (const [k, v] of [["title", title], ["description", desc]]) { if (seen[k].has(v)) fail(`${r}: same ${k} as ${seen[k].get(v)}`); seen[k].set(v, r); }
+    if (!/<html lang="en">/.test(h)) fail(`${r}: no lang`);
+    if ((h.match(/<h1[\s>]/g) || []).length !== 1) fail(`${r}: needs exactly one h1`);
+    for (const [, j] of h.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)) { try { JSON.parse(j); } catch (e) { fail(`${r}: JSON-LD does not parse: ${e.message}`); } }
+    if (r === "404.html") { if (!/noindex/.test(h)) fail("404.html: not noindex"); if (!h.includes('href="/docs/"')) fail("404.html: no link to the docs"); continue; }
+    const url = `${SITE_URL}/${r.replace(/index\.html$/, "")}`;
+    if (!h.includes(`<link rel="canonical" href="${url}">`)) fail(`${r}: canonical is not ${url}`);
+    for (const t of ['property="og:title"', 'property="og:description"', `property="og:url" content="${url}"`, 'property="og:image"', 'name="twitter:card"', 'name="twitter:title"', 'name="twitter:description"'])
+      if (!h.includes(t)) fail(`${r}: no ${t}`);
+    if (!/application\/ld\+json/.test(h)) fail(`${r}: no JSON-LD`);
+    if (r.startsWith("docs/")) {
+      for (const [what, re] of [["breadcrumb", /"BreadcrumbList"/], ["edit link", /Edit this page on GitHub/], ["pager", /class="pager"/], ["side nav", /id="docs-nav"/]]) if (!re.test(h)) fail(`${r}: no ${what}`);
+      if (/```|\]\(/.test(h.replace(/<pre[\s\S]*?<\/pre>/g, ""))) fail(`${r}: unconverted markdown`);
+    }
+  }
+  // the home page links to the docs from its nav and footer
+  const home = readFileSync(join(pub, "index.html"), "utf8");
+  if (!/<nav aria-label="Main">[\s\S]*?href="\/docs\/"[\s\S]*?<\/nav>/.test(home)) fail("index.html: nav does not link to /docs/");
+  if (!/<footer[\s\S]*?href="\/docs\/cookbook\/"[\s\S]*?<\/footer>/.test(home)) fail("index.html: footer does not link to the docs");
+
+  // sitemap covers every indexable page, each with a lastmod
+  const sitemap = readFileSync(join(pub, "sitemap.xml"), "utf8");
+  const locs = [...sitemap.matchAll(/<url><loc>([^<]+)<\/loc><lastmod>(\d{4}-\d{2}-\d{2})<\/lastmod><\/url>/g)].map((m) => m[1]);
+  for (const f of indexable) { const u = `${SITE_URL}/${rel(f).replace(/index\.html$/, "")}`; if (!locs.includes(u)) fail(`sitemap.xml: no ${u} with a lastmod`); }
+  if (locs.length !== indexable.length) fail(`sitemap.xml: ${locs.length} entries for ${indexable.length} pages`);
+
+  // internal links and fragments resolve
+  for (const f of htmls) {
+    const h = readFileSync(f, "utf8"), r = rel(f);
+    for (const [, href] of h.matchAll(/\shref="([^"]+)"/g)) {
+      let [path, frag] = href.split("#");
+      if (href.startsWith(SITE_URL)) path = path.slice(SITE_URL.length) || "/";
+      else if (/^[a-z]+:/i.test(href) || href.startsWith("//")) continue;
+      const target = !path ? r : path.endsWith("/") ? `${path.slice(1)}index.html` : path.slice(1);
+      if (!existsSync(join(pub, target))) { fail(`${r}: broken link ${href}`); continue; }
+      if (frag && target.endsWith(".html") && !ids.get(target)?.has(frag)) fail(`${r}: no #${frag} in ${target}`);
+    }
+  }
+
+  // llms.txt, llms-full.txt, security.txt
+  const txt = (f) => (existsSync(join(pub, f)) ? readFileSync(join(pub, f), "utf8") : (fail(`missing ${f}`), ""));
+  const llms = txt("llms.txt"), full = txt("llms-full.txt"), sec = txt(".well-known/security.txt");
+  if (!llms.startsWith("# crosstalk\n\n> ")) fail("llms.txt: no title and summary");
+  for (const p of pages) { if (!llms.includes(SITE_URL + p.path)) fail(`llms.txt: no link to ${p.path}`); if (!full.includes(`# ${p.h1}\n`)) fail(`llms-full.txt: no ${p.h1}`); }
+  for (const k of ["Contact: https://github.com/Frontier-Labs-India/crosstalk/security/advisories/new", "Expires: ", "Preferred-Languages: en", `Canonical: ${SITE_URL}/.well-known/security.txt`]) if (!sec.includes(k)) fail(`security.txt: no ${k}`);
+  if (Date.parse(SECURITY_EXPIRES) - Date.now() < 30 * 86400e3) fail(`security.txt expires ${SECURITY_EXPIRES}: move SECURITY_EXPIRES a year out`);
+
+  // origins named anywhere in served text files (placeholders such as https://<your-hub> are not origins)
+  const allowed = [...ALLOWED_ORIGINS, ...(config.analyticsSrc ? [new URL(config.analyticsSrc).origin] : [])];
+  for (const f of all) {
     if (!/\.(html|xml|txt|webmanifest|svg|css|js)$/.test(f) && !f.endsWith("CNAME")) continue;
-    for (const [u] of readFileSync(f, "utf8").matchAll(/https?:\/\/[^\s"'<>)]+/g))
-      if (!ALLOWED_ORIGINS.some((o) => u.startsWith(o))) fails.push(`${f.slice(pub.length + 1)}: unexpected origin ${u}`);
+    for (const [u] of readFileSync(f, "utf8").matchAll(/https?:\/\/[^\s"'<>)\]]+/g))
+      if (!/^https?:\/\/(<|&lt;|\\u003c|`)/.test(u) && !allowed.some((o) => u.startsWith(o))) fail(`${rel(f)}: unexpected origin ${u}`);
   }
-  if (total > BUDGET) fails.push(`page weight ${total} > ${BUDGET}`);
-  console.log(`title ${TITLE.length}, description ${DESCRIPTION.length}, weight ${(total / 1024).toFixed(1)} KB (og.png excluded)`);
+
+  // zero external requests with this config.json; with every option set, every page carries the tags and nothing else
+  const noConfig = { googleSiteVerification: null, bingSiteVerification: null, analyticsSrc: null, analyticsAttributes: null };
+  const sample = { googleSiteVerification: "g-token", bingSiteVerification: "b-token", analyticsSrc: "https://stats.example.org/script.js", analyticsAttributes: { "data-domain": "crosstalk.frontier-labs.in" } };
+  const renderedPages = (cfg) => Object.entries(render(cfg)).filter(([f]) => f.endsWith(".html"));
+  for (const [f, h] of renderedPages(noConfig)) { const ext = loads(h).filter(external); if (ext.length) fail(`${f}: loads ${ext.join(", ")} with no config`); }
+  for (const [f, h] of renderedPages(sample)) {
+    for (const t of ['<meta name="google-site-verification" content="g-token">', '<meta name="msvalidate.01" content="b-token">', '<script defer src="https://stats.example.org/script.js" data-domain="crosstalk.frontier-labs.in"></script>'])
+      if (!h.includes(t)) fail(`${f}: config option missing: ${t}`);
+    const ext = loads(h).filter(external);
+    if (ext.length !== 1 || ext[0] !== sample.analyticsSrc) fail(`${f}: with the sample config loads ${ext.join(", ")}`);
+  }
+  for (const f of htmls) { const ext = loads(readFileSync(f, "utf8")).filter(external).filter((u) => u !== config.analyticsSrc); if (ext.length) fail(`${rel(f)}: loads ${ext.join(", ")}`); }
+
+  // weight per page: the HTML plus everything it loads from this site (og.png is for link previews only)
+  let heaviest = ["", 0];
+  for (const f of htmls) {
+    const h = readFileSync(f, "utf8");
+    const w = statSync(f).size + [...new Set(loads(h).filter((u) => !external(u) && u.startsWith("/")))].reduce((n, u) => n + (existsSync(join(pub, u)) ? statSync(join(pub, u)).size : 0), 0);
+    if (w > BUDGET) fail(`${rel(f)}: page weight ${w} > ${BUDGET}`);
+    if (w > heaviest[1]) heaviest = [rel(f), w];
+  }
+  console.log(`${htmls.length} pages (${pages.length} docs), sitemap ${locs.length} URLs, heaviest ${heaviest[0]} ${(heaviest[1] / 1024).toFixed(1)} KB`);
   if (fails.length) { console.error(fails.join("\n")); process.exit(1); }
   console.log("check ok");
 }

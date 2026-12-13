@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { authenticate, hashToken, newInvite } from "../hub/src/auth";
 import { testHub } from "../plugin/test/helpers";
+import { keysFile, sigFile, statement, testKey, type TestKey } from "../plugin/test/release-helpers";
+import type { Keys } from "../plugin/src/release";
 
 const ROOT = join(import.meta.dir, "..");
 const RC = "source ~/.local/share/claude-cross/scripts/claudex.sh";
@@ -11,8 +13,19 @@ const t = testHub();
 const procs: { kill(): void }[] = [];
 afterAll(() => { t.hub.stop(); for (const p of procs) p.kill(); });
 
-// Packs the working tree's tracked files (build-dist.sh refuses a dirty tree otherwise; see the dirty-tree test).
-const build = (dist: string) => Bun.spawnSync(["bash", join(ROOT, "scripts", "build-dist.sh"), dist], { env: { ...process.env, CROSS_DIST_ALLOW_DIRTY: "1" } });
+// Packs the working tree (build-dist.sh refuses a dirty tree otherwise; see the dirty-tree test), pinning the given
+// release keys (none by default), never the repository's real ones: the tests sign with throwaway keys.
+const keysPath = (k: Keys) => { const f = join(mkdtempSync(join(tmpdir(), "cross-keys-")), "release-keys.json"); writeFileSync(f, JSON.stringify(k)); return f; };
+const NO_KEYS = keysFile([]);
+const build = (dist: string, keys: Keys = NO_KEYS) =>
+  Bun.spawnSync(["bash", join(ROOT, "scripts", "build-dist.sh"), dist], { env: { ...process.env, CROSS_DIST_ALLOW_DIRTY: "1", CROSS_DIST_RELEASE_KEYS: keysPath(keys) } });
+/** Signs a built dist as release-sign.sh would (overrides change the statement: a replay, another version...). */
+function signDist(dist: string, k: TestKey, over: Partial<Parameters<typeof statement>[0]> = {}) {
+  const v = JSON.parse(readFileSync(join(dist, "dl", "version.json"), "utf8"));
+  const at = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+  const st = statement({ version: v.version, tarball: sha(join(dist, "dl", "claude-cross.tar.gz")), installer: sha(join(dist, "install.sh")), signedAt: at, keyId: k.id, ...over });
+  writeFileSync(join(dist, "dl", "version.json.sig"), sigFile(st, k));
+}
 // Waits for the whole "Serving HTTP ... port N ...\n" line: stopping mid-line closes the pipe before python writes
 // the newline, and python then dies of a broken pipe.
 async function serve(dir: string) {
@@ -60,8 +73,49 @@ async function install(base: string, args: string, o: { cwd: string; home: strin
   return { code: await p.exited, out };
 }
 
+test("install.sh hands the invite code to crossctl join through the environment, never argv", () => {
+  const sh = readFileSync(join(ROOT, "scripts", "install.sh"), "utf8");
+  const joins = sh.split("\n").filter((l) => /crossctl\.ts" join/.test(l));
+  expect(joins.length).toBeGreaterThan(0);
+  for (const l of joins) {
+    expect(l).toContain('CROSS_JOIN_CODE="$CODE" ');
+    expect(l).not.toMatch(/join "\$CODE"/);
+  }
+  expect(sh).not.toMatch(/export CROSS_JOIN_CODE/);
+});
+
+test("install.sh passes the code as an argument too when the bundle's crossctl predates CROSS_JOIN_CODE", () => {
+  const sh = readFileSync(join(ROOT, "scripts", "install.sh"), "utf8");
+  const fn = /^code_arg\(\) \{.*\}$/m.exec(sh)![0];
+  const tmp = mkdtempSync(join(tmpdir(), "cross-codearg-"));
+  mkdirSync(join(tmp, "plugin", "bin"), { recursive: true });
+  const run = (src: string) => {
+    writeFileSync(join(tmp, "plugin", "bin", "crossctl.ts"), src);
+    return Bun.spawnSync(["bash", "-c", `${fn}; DEST=${tmp} CODE=ABC; printf '[%s]' $(code_arg)`]).stdout.toString();
+  };
+  expect(run("const ENV_CODE = process.env.CROSS_JOIN_CODE")).toBe("[]"); // 0.5.0 and later: the env alone
+  expect(run("old crossctl")).toBe("[ABC]"); // 0.4.x: positional as well
+});
+
+test("installer takes the invite code from CROSS_JOIN_CODE, so its own command line does not hold it", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "cross-inst-"));
+  const dist = join(tmp, "dist"), home = join(tmp, "home"), proj = join(tmp, "proj"), bin = join(tmp, "bin");
+  for (const d of [home, proj, bin]) mkdirSync(d);
+  expect(build(dist).exitCode).toBe(0);
+  const base = await serve(dist);
+  claudeStub(bin, tmp);
+  const r = await install(base, "hana", { cwd: proj, home, path: `${bin}:${process.env.PATH}`, env: { CROSS_JOIN_CODE: newInvite(t.db, Date.now()) } });
+  expect(r.code, r.out).toBe(0);
+  expect(existsSync(join(home, ".claude", "channels", "cross", "hana.env"))).toBe(true);
+});
+
+test("test temp dirs live under one per-run root (scripts/test-tmp.ts), removed when the run ends", () => {
+  expect(tmpdir()).toMatch(/\/cross-test-run-[^/]+$/);
+  expect(process.env.TMPDIR).toBe(tmpdir());
+});
+
 test("shell scripts parse with bash -n", () => {
-  for (const s of ["install.sh", "build-dist.sh", "sync-protocol.sh", "claudex.sh"])
+  for (const s of ["install.sh", "build-dist.sh", "sync-protocol.sh", "claudex.sh", "release-keygen.sh", "release-sign.sh", "release-publish.sh"])
     expect(Bun.spawnSync(["bash", "-n", join(ROOT, "scripts", s)]).exitCode).toBe(0);
 });
 
@@ -69,7 +123,7 @@ test("claudex pre-allows reads only inside the project and denies secret paths (
   const out = Bun.spawnSync(["bash", "-c", `source ${join(ROOT, "scripts", "claudex.sh")}; echo "$CROSS_ALLOWED"; echo "$CROSS_DENIED"`]).stdout.toString();
   const [allowed, denied] = out.trim().split("\n").map((l) => l.split(","));
   const T = "mcp__plugin_crosstalk_crosstalk__";
-  expect(allowed).toEqual([`${T}peers`, `${T}inbox`, `${T}send`, `${T}reply`, `${T}search_notes`, `${T}get_note`, "Read(./**)", "Grep(./**)"]);
+  expect(allowed).toEqual([`${T}peers`, `${T}inbox`, `${T}send`, `${T}reply`, `${T}search_notes`, `${T}get_note`, `${T}get_standards`, `${T}get_slots`, `${T}report_outcome`, `${T}stage_notes`, "Read(./**)", "Grep(./**)"]);
   // R27: publishing needs the user's real agreement through the permission prompt.
   expect(allowed).not.toContain(`${T}publish_note`);
   expect(allowed).not.toContain(`${T}supersede_note`);
@@ -151,7 +205,7 @@ test("installer dry run: served dist, stubbed claude, writes token file and rc l
   expect(tar).toContain("plugin/bun.lock");
   expect(tar).toContain(".claude-plugin/marketplace.json");
   for (const f of ["LICENSE", "NOTICE"]) expect(tar.split("\n")).toContain(f);
-  expect(tar).not.toMatch(/node_modules|\.superpowers|spike\/|plugin\/test/);
+  expect(tar).not.toMatch(/node_modules|\.superpowers|spike\/|plugin\/test\//);
   const base = await serve(dist);
   const log = claudeStub(bin, tmp);
   writeFileSync(join(home, ".bashrc"), "# rc\n");
@@ -343,6 +397,33 @@ test("build-dist packs git HEAD and refuses uncommitted changes under packaged p
   expect(dirty.stderr.toString()).toContain("uncommitted");
 });
 
+test("build-dist with CROSS_DIST_ALLOW_DIRTY packs untracked new files and is byte-identical across builds", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "cross-dist-"));
+  const clone = join(tmp, "repo");
+  expect(Bun.spawnSync(["git", "clone", "-q", ROOT, clone]).exitCode).toBe(0);
+  copyFileSync(join(ROOT, "scripts", "build-dist.sh"), join(clone, "scripts", "build-dist.sh"));
+  writeFileSync(join(clone, "plugin", "src", "brand-new.ts"), "export const x = 1;\n"); // untracked, not ignored
+  appendFileSync(join(clone, "plugin", "src", "escape.ts"), "// local edit\n");
+  const env = { ...process.env, CROSS_DIST_ALLOW_DIRTY: "1" };
+  const run = (d: string) => Bun.spawnSync(["bash", join(clone, "scripts", "build-dist.sh"), join(tmp, d)], { env });
+  const a = run("a");
+  expect(a.exitCode, a.stderr.toString()).toBe(0);
+  const tar = Bun.spawnSync(["tar", "tzf", join(tmp, "a", "dl", "claude-cross.tar.gz")]).stdout.toString();
+  expect(tar.split("\n")).toContain("plugin/src/brand-new.ts");
+  await Bun.sleep(1100); // a snapshot commit dated "now" would differ across this second boundary
+  expect(run("b").exitCode).toBe(0);
+  expect(readFileSync(join(tmp, "b", "dl", "claude-cross.tar.gz"))).toEqual(readFileSync(join(tmp, "a", "dl", "claude-cross.tar.gz")));
+  const st = Bun.spawnSync(["git", "-C", clone, "status", "--porcelain"]).stdout.toString(); // the real index is untouched
+  expect(st).toContain(" M plugin/src/escape.ts\n");
+  expect(st).toContain("?? plugin/src/brand-new.ts\n");
+});
+
+test("build-dist accepts CROSS_DIST_RELEASE_KEYS (throwaway test keys) only together with CROSS_DIST_ALLOW_DIRTY", () => {
+  const r = Bun.spawnSync(["bash", join(ROOT, "scripts", "build-dist.sh"), join(mkdtempSync(join(tmpdir(), "cross-dist-")), "d")], { env: { ...process.env, CROSS_DIST_ALLOW_DIRTY: "", CROSS_DIST_RELEASE_KEYS: keysPath(NO_KEYS) } });
+  expect(r.exitCode).toBe(1);
+  expect(r.stderr.toString()).toContain("CROSS_DIST_RELEASE_KEYS");
+});
+
 test("installer rejects a tarball whose checksum does not match", async () => {
   const tmp = mkdtempSync(join(tmpdir(), "cross-inst-"));
   const dist = join(tmp, "dist"), home = join(tmp, "home"), bin = join(tmp, "bin");
@@ -398,7 +479,7 @@ test("build-dist --base points the top-level install.sh at a release origin; the
   const tmp = mkdtempSync(join(tmpdir(), "cross-dist-base-"));
   const gh = "https://github.com/Frontier-Labs-India/crosstalk/releases/latest/download";
   expect(build(join(tmp, "hub")).exitCode).toBe(0);
-  const b = Bun.spawnSync(["bash", join(ROOT, "scripts", "build-dist.sh"), "--base", `${gh}/`, join(tmp, "gh")], { env: { ...process.env, CROSS_DIST_ALLOW_DIRTY: "1" } });
+  const b = Bun.spawnSync(["bash", join(ROOT, "scripts", "build-dist.sh"), "--base", `${gh}/`, join(tmp, "gh")], { env: { ...process.env, CROSS_DIST_ALLOW_DIRTY: "1", CROSS_DIST_RELEASE_KEYS: keysPath(NO_KEYS) } });
   expect(b.exitCode, b.stderr.toString()).toBe(0);
   const hubSh = readFileSync(join(tmp, "hub", "install.sh"), "utf8"), ghSh = readFileSync(join(tmp, "gh", "install.sh"), "utf8");
   expect(hubSh).toContain('BASE="${CROSS_BASE:-https://hub.authcha.cloud}"');
@@ -456,14 +537,16 @@ test("install-hub.sh validates its domain argument before anything else (it is n
 });
 
 // A built dist served over http, a peer dir whose hub URL points at it, an old install, and a stub claude.
-async function updateEnv(o: { failInstall?: boolean; installHook?: string; oldUninstallHook?: string } = {}) {
+// keys: pinned by the old install and by the new bundle (none by default); installed: the old install's version.
+async function updateEnv(o: { failInstall?: boolean; installHook?: string; oldUninstallHook?: string; keys?: Keys; installed?: string } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), "cross-upd-"));
   const dist = join(tmp, "dist"), home = join(tmp, "home"), proj = join(tmp, "proj"), bin = join(tmp, "bin");
   const dest = join(home, ".local", "share", "claude-cross");
   for (const d of [join(proj, ".claude"), bin, join(dest, "plugin", ".claude-plugin"), join(home, ".claude", "channels", "cross")]) mkdirSync(d, { recursive: true });
-  expect(build(dist).exitCode).toBe(0);
+  expect(build(dist, o.keys).exitCode).toBe(0);
   const base = await serve(dist);
-  writeFileSync(join(dest, "plugin", ".claude-plugin", "plugin.json"), JSON.stringify({ name: "cross", version: "0.2.0" }));
+  writeFileSync(join(dest, "plugin", ".claude-plugin", "plugin.json"), JSON.stringify({ name: "cross", version: o.installed ?? "0.2.0" }));
+  writeFileSync(join(dest, "plugin", "release-keys.json"), JSON.stringify(o.keys ?? NO_KEYS));
   mkdirSync(join(dest, ".claude-plugin"));
   writeFileSync(join(dest, ".claude-plugin", "marketplace.json"), LEGACY_MARKETPLACE);
   writeFileSync(join(dest, "OLD"), "old install");
@@ -474,7 +557,7 @@ async function updateEnv(o: { failInstall?: boolean; installHook?: string; oldUn
   writeFileSync(join(home, ".claude", "channels", "cross", "upd.env"), `CROSS_HUB=ws://127.0.0.1:1/v1/ws\nCROSS_TOKEN=tok_must_never_be_printed_123456\n`, { mode: 0o600 });
   const log = claudeStub(bin, tmp);
   writeFileSync(join(tmp, "mk"), `  ❯ claude-cross\n    Source: Folder (${dest})\n`);
-  writeFileSync(join(tmp, "pl"), "  ❯ cross@claude-cross\n    Version: 0.2.0\n");
+  writeFileSync(join(tmp, "pl"), `  ❯ cross@claude-cross\n    Version: ${o.installed ?? "0.2.0"}\n`);
   if (o.installHook) {
     const stub = readFileSync(join(bin, "claude"), "utf8").replace(": new-install-hook", o.installHook);
     writeFileSync(join(bin, "claude"), stub);
@@ -487,14 +570,16 @@ async function updateEnv(o: { failInstall?: boolean; installHook?: string; oldUn
   let env: Record<string, string | undefined> = {};
   const run = async (...args: string[]) => {
     const p = Bun.spawn(["bun", join(ROOT, "plugin", "bin", "crossctl.ts"), "update", ...args], {
-      cwd: proj, stdout: "pipe", stderr: "pipe",
+      cwd: proj, stdout: "pipe", stderr: "pipe", detached: true, // its own session: everything it starts is findable by sid
       // a project's peer config and the environment must not choose the update origin (R28)
       env: { ...process.env, CROSS_PROJECT_DIR: undefined, HOME: home, PATH: `${bin}:${process.env.PATH}`, CROSS_DEV: "1", CROSS_BASE: "http://127.0.0.1:1", CROSS_HUB: "ws://127.0.0.1:1/v1/ws", ...env },
     });
+    sids.push(p.pid);
     const [out, err, code] = [await new Response(p.stdout).text(), await new Response(p.stderr).text(), await p.exited];
     return { out, err, code };
   };
-  return { tmp, dist, dest, log, run, home, base, setEnv: (e: typeof env) => { env = e; } };
+  const sids: number[] = [];
+  return { tmp, dist, dest, log, run, home, base, sids, setEnv: (e: typeof env) => { env = e; } };
 }
 
 test("update installs newer bundle and swaps atomically, ignoring the project's hub (R28)", async () => {
@@ -732,7 +817,8 @@ test("claudex's auto-update and the SessionStart and Stop hooks never run bun in
   const dest = join(tmp, ".local", "share", "claude-cross");
   for (const d of ["bin", "src", ".claude-plugin"]) cpSync(join(ROOT, "plugin", d), join(dest, "plugin", d), { recursive: true });
   const bin = join(tmp, "bin"); mkdirSync(bin);
-  writeFileSync(join(bin, "claude"), `#!/bin/sh\necho "launched" >> ${tmp}/log\n`);
+  // --version: claudex's version guard (it runs from $HOME too, so the evil bunfig must not fire for it either)
+  writeFileSync(join(bin, "claude"), `#!/bin/sh\n[ "$1" = --version ] && exit 0\necho "launched" >> ${tmp}/log\n`);
   chmodSync(join(bin, "claude"), 0o755);
   const env = { ...process.env, HOME: tmp, PATH: `${bin}:${process.env.PATH}`, CROSS_REPO: dest };
   const c = Bun.spawnSync(["bash", "-c", `source ${join(ROOT, "scripts", "claudex.sh")}; claudex`], { cwd: proj, env });
@@ -883,8 +969,263 @@ test("many concurrent refreshes: a fresh pid-less lock is respected, a dead owne
 test("the claude timeout leaves no sleep or watcher behind", async () => {
   const e = await updateEnv();
   expect((await e.run()).code).toBe(0);
-  await Bun.sleep(100);
-  // nothing started under this test's temp dir is still running (besides the test's own http.server)
-  expect(Bun.spawnSync(["pgrep", "-af", e.tmp]).stdout.toString().split("\n").filter((l) => l && !l.includes("http.server"))).toEqual([]);
-  expect(Bun.spawnSync(["pgrep", "-fx", "sleep 0.1"]).stdout.toString()).toBe("");
+  // Only processes this run started count (other tests and other programs on a loaded machine run `sleep 0.1` too):
+  // crossctl ran in a session of its own, so they are the ones still in that session, or naming this test's temp dir
+  // (besides the test's own http.server). Polled: a just-exited child may take a moment to be reaped.
+  const left = () => [
+    ...Bun.spawnSync(["pgrep", "-a", "-s", String(e.sids[0])]).stdout.toString().split("\n"),
+    ...Bun.spawnSync(["pgrep", "-af", e.tmp]).stdout.toString().split("\n").filter((l) => !l.includes("http.server")),
+  ].filter(Boolean);
+  for (let i = 0; i < 50 && left().length; i++) await Bun.sleep(100);
+  expect(left()).toEqual([]);
+}, 60_000);
+
+// ---- signed releases (plugin/src/release.ts, docs/RELEASING.md): throwaway keys only ----
+const RK = testKey(7), RK2 = testKey(8);
+const PINNED = keysFile([RK.entry()]);
+const refresh = (e: Awaited<ReturnType<typeof updateEnv>>, env: Record<string, string> = {}) =>
+  Bun.spawnSync(["bash", join(ROOT, "scripts", "install.sh"), "--refresh"], { cwd: e.dest, env: { ...process.env, HOME: e.home, PATH: `${join(e.tmp, "bin")}:${process.env.PATH}`, CROSS_DEV: "1", ...env } });
+const kept = (e: { dest: string }) => readFileSync(join(e.dest, "OLD"), "utf8") === "old install";
+
+test("signed update: tampered tarball, wrong key, lying version.json, truncated signature are refused and the install kept; the genuine one installs", async () => {
+  const e = await updateEnv({ keys: PINNED });
+  const dl = join(e.dist, "dl"), tar = join(dl, "claude-cross.tar.gz");
+  signDist(e.dist, RK);
+  const good = { tar: readFileSync(tar), vj: readFileSync(join(dl, "version.json")), sig: readFileSync(join(dl, "version.json.sig")) };
+  const refused = async (why: string) => {
+    const r = await e.run();
+    expect(r.code, r.out).toBe(1);
+    expect(r.err).toContain(why);
+    expect(r.err).toContain("the current version is kept");
+    expect(r.err.trim().split("\n").length).toBe(1);
+    expect(kept(e)).toBe(true);
+    for (const [f, b] of [[tar, good.tar], [join(dl, "version.json"), good.vj], [join(dl, "version.json.sig"), good.sig]] as const) writeFileSync(f, b);
+  };
+  // the origin swaps the tarball and fixes up its checksums: only the signature still names the genuine one
+  writeFileSync(tar, Buffer.concat([good.tar, Buffer.from("evil")]));
+  writeFileSync(join(dl, "version.json"), JSON.stringify({ version: VERSION, sha256: sha(tar) }));
+  writeFileSync(join(dl, "claude-cross.tar.gz.sha256"), `${sha(tar)}  claude-cross.tar.gz\n`);
+  await refused("tarball does not match the signed manifest");
+  writeFileSync(join(dl, "claude-cross.tar.gz.sha256"), `${sha(tar)}  claude-cross.tar.gz\n`);
+  signDist(e.dist, RK2); // a key nobody pinned
+  await refused(`signed by unknown key ${RK2.id}`);
+  writeFileSync(join(dl, "version.json"), JSON.stringify({ version: "99.0.0", sha256: sha(tar) }));
+  await refused("version.json does not match the signed manifest");
+  writeFileSync(join(dl, "version.json.sig"), good.sig.subarray(0, good.sig.length - 40));
+  await refused("malformed signature file");
+
+  const r = await e.run();
+  expect(r.code, r.err).toBe(0);
+  expect(r.out).toBe(`updated 0.2.0 → ${VERSION}\n${RENAMED}`);
+  expect(r.err).toBe("");
+  expect(JSON.parse(readFileSync(join(e.dest, "plugin", "release-keys.json"), "utf8"))).toEqual(PINNED); // the new bundle pins the key on
+}, 60_000);
+
+test("missing signature: refused by any install that pins a key (no warn window); stripping the .sig cannot downgrade trust", async () => {
+  const e = await updateEnv({ keys: PINNED }); // an old version number makes no difference
+  const r = await e.run();
+  expect(r.code).toBe(1);
+  expect(r.err).toContain("not installing: the release is not signed");
+  expect(kept(e)).toBe(true);
+  expect(JSON.parse(readFileSync(join(e.dest, "plugin", "release-keys.json"), "utf8"))).toEqual(PINNED);
+}, 60_000);
+
+test("rollback: install.sh --refresh refuses an older signed release; crossctl update --force-downgrade installs it after a yes on the terminal", async () => {
+  const e = await updateEnv({ keys: PINNED, installed: "9.0.0" });
+  signDist(e.dist, RK);
+  const sh = refresh(e);
+  expect(sh.exitCode).toBe(1);
+  expect(sh.stderr.toString()).toContain(`refusing to downgrade 9.0.0 → ${VERSION}`);
+  expect(kept(e)).toBe(true);
+  expect((await e.run()).out).toBe("up to date (9.0.0)\n"); // never tried without asking
+  const env = { ...process.env, HOME: e.home, PATH: `${join(e.tmp, "bin")}:${process.env.PATH}`, CROSS_DEV: "1", CROSS_PROJECT_DIR: "" };
+  const tty = (input: string) => Bun.spawn(["script", "-qec", `bun ${join(ROOT, "plugin", "bin", "crossctl.ts")} update --force-downgrade`, "/dev/null"],
+    { cwd: e.dest, env, stdin: new TextEncoder().encode(input), stdout: "pipe", stderr: "pipe" });
+  const no = tty("n\n");
+  const noOut = await new Response(no.stdout).text();
+  expect(await no.exited).toBe(1);
+  expect(noOut).toContain("not confirmed");
+  expect(kept(e)).toBe(true);
+  const yes = tty("y\n");
+  const out = await new Response(yes.stdout).text();
+  expect(await yes.exited, out).toBe(0);
+  expect(out).toContain(`downgraded 9.0.0 → ${VERSION}`);
+  expect(JSON.parse(readFileSync(join(e.dest, "plugin", ".claude-plugin", "plugin.json"), "utf8")).version).toBe(VERSION);
+}, 60_000);
+
+test("rotation and revocation end to end: the pinned next key signs only when it promotes itself, and its bundle must carry the revocation", async () => {
+  const e = await updateEnv({ keys: keysFile([RK.entry()], RK2.entry()) });
+  signDist(e.dist, RK2); // the next key, without promoting itself
+  expect((await e.run()).err).toContain("without promoting it");
+  // promoted and revoking RK, but this bundle still pins RK and not RK2: refused after unpacking, install kept
+  signDist(e.dist, RK2, { promote: RK2.id, revoked: [RK.id] });
+  const r = await e.run();
+  expect(r.code).toBe(1);
+  expect(r.err).toContain(`does not pin ${RK2.id}`);
+  expect(kept(e)).toBe(true);
+  expect(require("node:fs").readdirSync(join(e.dest, "..")).filter((n: string) => n !== "claude-cross")).toEqual([]);
+}, 60_000);
+
+test("first install: verified against the installer's keys; CROSS_RELEASE_KEY_FPR pins the key; a bad signature installs nothing", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "cross-inst-"));
+  const dist = join(tmp, "dist"), bin = join(tmp, "bin");
+  mkdirSync(bin);
+  expect(build(dist, PINNED).exitCode).toBe(0);
+  signDist(dist, RK);
+  const base = await serve(dist);
+  claudeStub(bin, tmp);
+  const fresh = (name: string, env: Record<string, string> = {}) => {
+    const home = join(tmp, `home-${name}`), proj = join(tmp, `proj-${name}`);
+    mkdirSync(home); mkdirSync(proj);
+    return install(base, `${newInvite(t.db, Date.now())} ${name}`, { cwd: proj, home, path: `${bin}:${process.env.PATH}`, env }).then((r) => ({ ...r, home }));
+  };
+  const ok = await fresh("fi-ok", { CROSS_RELEASE_KEY_FPR: RK.id });
+  expect(ok.code, ok.out).toBe(0);
+  expect(ok.out).toContain(`signature verified: ${VERSION} signed by ${RK.id}`);
+  const wrong = await fresh("fi-fpr", { CROSS_RELEASE_KEY_FPR: RK2.id });
+  expect(wrong.code).toBe(1);
+  expect(wrong.out).toContain(`not by CROSS_RELEASE_KEY_FPR=${RK2.id}`);
+  expect(existsSync(join(wrong.home, ".local", "share", "claude-cross"))).toBe(false);
+  writeFileSync(join(dist, "dl", "version.json.sig"), readFileSync(join(dist, "dl", "version.json.sig"), "utf8").replace(`version=${VERSION}`, "version=9.9.9"));
+  const bad = await fresh("fi-bad");
+  expect(bad.code).toBe(1);
+  expect(bad.out).toContain("bad signature");
+  expect(existsSync(join(bad.home, ".local", "share", "claude-cross"))).toBe(false);
+}, 60_000);
+
+test("legacy clients: a 0.4.3 installer's --refresh installs a signed release (version.json unchanged, the .sig ignored)", async () => {
+  const e = await updateEnv({ keys: PINNED });
+  signDist(e.dist, RK);
+  expect(Object.keys(JSON.parse(readFileSync(join(e.dist, "dl", "version.json"), "utf8")))).toEqual(["version", "sha256"]);
+  const old = join(e.tmp, "old-install.sh");
+  writeFileSync(old, Bun.spawnSync(["git", "show", "a5754ef:scripts/install.sh"], { cwd: ROOT }).stdout);
+  const h = Bun.spawnSync(["bash", old, "--refresh"], { cwd: e.dest, env: { ...process.env, HOME: e.home, PATH: `${join(e.tmp, "bin")}:${process.env.PATH}`, CROSS_DEV: "1", CROSS_SHA256: sha(join(e.dist, "dl", "claude-cross.tar.gz")) } });
+  expect(h.exitCode, h.stderr.toString()).toBe(0);
+  expect(JSON.parse(readFileSync(join(e.dest, "plugin", ".claude-plugin", "plugin.json"), "utf8")).version).toBe(VERSION);
+}, 60_000);
+
+// A git repo holding this working tree as one commit (plus the given release keys), standing in for the owner's checkout.
+function ownerRepo(tmp: string, keys: Keys) {
+  const repo = join(tmp, "repo");
+  const g = (...a: string[]) => { const r = Bun.spawnSync(["git", ...a], { cwd: repo, env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }); expect(r.exitCode, r.stderr.toString()).toBe(0); return r.stdout.toString().trim(); };
+  mkdirSync(repo); g("init", "-q");
+  for (const f of Bun.spawnSync(["git", "ls-files", "-co", "--exclude-standard"], { cwd: ROOT }).stdout.toString().split("\n").filter(Boolean)) {
+    if (f.endsWith("/") || !existsSync(join(ROOT, f))) continue; // a nested repo (e.g. an agent worktree under .claude/) is listed as a dir
+    mkdirSync(join(repo, f, ".."), { recursive: true });
+    copyFileSync(join(ROOT, f), join(repo, f));
+  }
+  writeFileSync(join(repo, "plugin", "release-keys.json"), JSON.stringify(keys, null, 2) + "\n");
+  g("add", "-A"); g("commit", "-qm", "release");
+  return { repo, g, sha: g("rev-parse", "HEAD") };
+}
+const sshKeygen = Bun.spawnSync(["sh", "-c", "command -v ssh-keygen"]).exitCode === 0;
+const keygen = (key: string) => { const g = Bun.spawnSync(["bash", join(ROOT, "scripts", "release-keygen.sh"), key, "--no-passphrase"]); expect(g.exitCode, g.stderr.toString()).toBe(0); return JSON.parse(g.stdout.toString()); };
+
+test.skipIf(!sshKeygen)(`real tools: release-keygen.sh, then release-sign.sh builds from a commit of the owner's checkout (never files handed to it) and signs what the installer accepts${sshKeygen ? "" : " [skipped: ssh-keygen not found]"}`, async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "cross-sign-"));
+  const key = join(tmp, "release-key");
+  const entry = keygen(key);
+  expect(entry.id).toBe(Bun.spawnSync(["ssh-keygen", "-lf", `${key}.pub`]).stdout.toString().split(" ")[1]);
+  expect(Bun.spawnSync(["bash", join(ROOT, "scripts", "release-keygen.sh"), key, "--no-passphrase"]).exitCode).toBe(1); // never overwrites
+  expect(Bun.spawnSync(["bash", join(ROOT, "scripts", "release-keygen.sh"), join(ROOT, "plugin", "k")]).stderr.toString()).toContain("git work tree");
+  const keys = keysFile([entry]);
+  const o = ownerRepo(tmp, keys);
+  appendFileSync(join(o.repo, "plugin", "src", "escape.ts"), "// uncommitted: never signed\n");
+  const sign = (...a: string[]) => Bun.spawnSync(["bash", join(o.repo, "scripts", "release-sign.sh"), ...a]);
+  for (const bad of [o.sha.slice(0, 12), "f".repeat(40)]) {
+    const r = sign(key, bad, join(tmp, "x"));
+    expect(r.exitCode).toBe(1);
+    expect(existsSync(join(tmp, "x", "dl", "version.json.sig"))).toBe(false);
+  }
+  const other = join(tmp, "other"); keygen(other); // a key the bundle does not pin: refused, nothing signed left behind
+  expect(sign(other, o.sha, join(tmp, "o")).exitCode).toBe(1);
+  expect(existsSync(join(tmp, "o", "dl", "version.json.sig"))).toBe(false);
+  const out = join(tmp, "signed");
+  const s = sign(key, o.sha, out, "--base", "https://hub.example.org", "--hub", "https://hub.example.org");
+  expect(s.exitCode, s.stderr.toString()).toBe(0);
+  expect(readFileSync(join(out, "install.sh"), "utf8")).toContain('BASE="${CROSS_BASE:-https://hub.example.org}"');
+  expect(Bun.spawnSync(["tar", "-xzOf", join(out, "dl", "claude-cross.tar.gz"), "plugin/src/escape.ts"]).stdout.toString()).not.toContain("uncommitted");
+  const sig = readFileSync(join(out, "dl", "version.json.sig"), "utf8");
+  expect(sig).toContain(`installer-sha256=${sha(join(out, "install.sh"))}\n`);
+  // ssh-keygen verifies it on its own too: anyone can check a release with the published key
+  writeFileSync(join(tmp, "s"), sig.slice(0, sig.indexOf("-----BEGIN"))); writeFileSync(join(tmp, "s.sig"), sig.slice(sig.indexOf("-----BEGIN")));
+  writeFileSync(join(tmp, "allowed"), `crosstalk-release ${entry.publicKey}\n`);
+  expect(Bun.spawnSync(["sh", "-c", "ssh-keygen -Y verify -f allowed -I crosstalk-release -n crosstalk-release -s s.sig < s"], { cwd: tmp }).exitCode).toBe(0);
+  // the signed bytes, deployed as they are, install
+  const e = await updateEnv({ keys });
+  for (const f of ["install.sh", "dl/claude-cross.tar.gz", "dl/claude-cross.tar.gz.sha256", "dl/version.json", "dl/version.json.sig"]) copyFileSync(join(out, f), join(e.dist, f));
+  const r = await e.run();
+  expect(r.code, r.err).toBe(0);
+  expect(r.out).toBe(`updated 0.2.0 → ${VERSION}\n${RENAMED}`);
+}, 90_000);
+
+test.skipIf(!sshKeygen)(`release-publish.sh signs only the commit the owner names, refuses a moved tag or a CI build that differs, and uploads the local bytes${sshKeygen ? "" : " [skipped: ssh-keygen not found]"}`, async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "cross-pub-"));
+  const key = join(tmp, "release-key");
+  const o = ownerRepo(tmp, keysFile([keygen(key)]));
+  const bare = join(tmp, "origin.git");
+  expect(Bun.spawnSync(["git", "init", "-q", "--bare", bare]).exitCode).toBe(0);
+  o.g("remote", "add", "origin", bare); o.g("tag", "-a", "-m", "v", `v${VERSION}`); o.g("push", "-q", "origin", "HEAD:refs/heads/main", "--tags");
+  // what CI built and uploaded to the draft: the same commit, built elsewhere
+  const ci = join(tmp, "ci");
+  const w = join(tmp, "ciwork"); expect(Bun.spawnSync(["git", "clone", "-q", "-b", "main", bare, w]).exitCode).toBe(0);
+  expect(Bun.spawnSync(["bash", "scripts/build-dist.sh", "--base", "https://github.com/o/r/releases/latest/download", ci], { cwd: w }).exitCode).toBe(0);
+  const bin = join(tmp, "bin"), log = join(tmp, "gh.log");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "gh"), `#!/bin/sh
+echo "$*" >> ${log}
+case "$1 $2" in
+  "repo view") echo o/r ;;
+  "release view") echo true ;;
+  "release download") d=""; while [ $# -gt 0 ]; do [ "$1" = -D ] && d="$2"; shift; done; mkdir -p "$d"; cp ${ci}/install.sh ${ci}/dl/claude-cross.tar.gz "$d"/ ;;
+esac
+`);
+  chmodSync(join(bin, "gh"), 0o755);
+  const pub = (sha: string, input = "y\ny\n") => Bun.spawn(["script", "-qec", `bash ${join(o.repo, "scripts", "release-publish.sh")} v${VERSION} ${sha} ${key}`, "/dev/null"],
+    { cwd: o.repo, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, stdin: new TextEncoder().encode(input), stdout: "pipe", stderr: "pipe" });
+  const run = async (sha: string, input?: string) => { const p = pub(sha, input); const out = await new Response(p.stdout).text(); return { code: await p.exited, out }; };
+  const uploads = () => (existsSync(log) ? readFileSync(log, "utf8") : "").split("\n").filter((l) => l.startsWith("release upload") || l.startsWith("release edit"));
+  // the owner names another commit than the tag's: refused before anything is built
+  o.g("commit", "-q", "--allow-empty", "-m", "later");
+  const later = o.g("rev-parse", "HEAD");
+  const moved = await run(later);
+  expect(moved.code).toBe(1);
+  expect(moved.out).toContain(`points to ${o.sha}, not ${later}`);
+  // CI's bundle differs from the local build: nothing uploaded
+  const good = readFileSync(join(ci, "dl", "claude-cross.tar.gz"));
+  writeFileSync(join(ci, "dl", "claude-cross.tar.gz"), Bun.gzipSync(Buffer.from("evil")));
+  const tampered = await run(o.sha);
+  expect(tampered.code).toBe(1);
+  expect(tampered.out).toContain("differs from the local build");
+  expect(uploads()).toEqual([]);
+  writeFileSync(join(ci, "dl", "claude-cross.tar.gz"), good);
+  const ok = await run(o.sha);
+  expect(ok.code, ok.out).toBe(0);
+  expect(ok.out).toContain("published");
+  const up = uploads();
+  expect(up[0]).toMatch(/^release upload v\S+ --repo o\/r --clobber \S+\/local\/install\.sh .*\/local\/dl\/version\.json\.sig$/);
+  expect(up[1]).toBe(`release edit v${VERSION} --repo o/r --draft=false --latest`);
+}, 120_000);
+
+test("on a terminal the first install shows the verified signature; an install that pins no key yet takes the installer's keys", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "cross-inst-"));
+  const dist = join(tmp, "dist"), bin = join(tmp, "bin");
+  mkdirSync(bin);
+  expect(build(dist, PINNED).exitCode).toBe(0);
+  signDist(dist, RK);
+  const base = await serve(dist);
+  claudeStub(bin, tmp);
+  const home = join(tmp, "home"), proj = join(tmp, "proj");
+  mkdirSync(home); mkdirSync(proj);
+  const r = await installTty(base, `${newInvite(t.db, Date.now())} tty-sig`, "", { cwd: proj, home, path: `${bin}:${process.env.PATH}` });
+  expect(r.code, r.out).toBe(0);
+  expect(plain(r.out)).toContain(`signature verified: ${VERSION} signed by ${RK.id}`);
+  // an existing install whose release-keys.json pins nothing: the installer's keys apply, so an unsigned bundle is refused
+  const home2 = join(tmp, "home2");
+  mkdirSync(join(home2, ".local", "share", "claude-cross", "plugin"), { recursive: true });
+  writeFileSync(join(home2, ".local", "share", "claude-cross", "plugin", "release-keys.json"), JSON.stringify(NO_KEYS));
+  rmSync(join(dist, "dl", "version.json.sig"));
+  const r2 = await install(base, `${newInvite(t.db, Date.now())} m1-box`, { cwd: proj, home: home2, path: `${bin}:${process.env.PATH}` });
+  expect(r2.code).toBe(1);
+  expect(r2.out).toContain("the release is not signed");
 }, 60_000);

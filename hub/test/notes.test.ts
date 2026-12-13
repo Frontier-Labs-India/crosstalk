@@ -2,7 +2,9 @@ import { test, expect, afterEach } from "bun:test";
 import { openDb } from "../src/db";
 import { enroll, newInvite, link, unlink, revoke } from "../src/auth";
 import { startHub } from "../src/server";
-import { recall } from "../src/notes";
+import { recall, stageLog } from "../src/notes";
+import { batchListing } from "../src/approvals";
+import { pickNote, MAX_RECORD_BYTES } from "../../protocol/frames";
 
 const db = openDb(":memory:");
 const hub = startHub({ db, port: 0 });
@@ -15,6 +17,8 @@ const open: WebSocket[] = [];
 afterEach(() => {
   for (const w of open.splice(0)) w.close();
   db.run("DELETE FROM notes");
+  db.run("DELETE FROM staged");
+  stageLog.clear();
   db.run("UPDATE peers SET max_visibility='linked'");
 });
 let n = 0;
@@ -151,7 +155,7 @@ test("search: no bodies, filters, limit", async () => {
   const i1 = await pub(a, { kind: "snippet", tags: ["x"] });
   const i2 = await pub(a, { kind: "finding", tags: ["y", "z"] });
   const r = await a({ t: "note_search", query: "wal" });
-  expect(r.data.notes[0]).toEqual({ id: expect.any(Number), title: "bun sqlite wal", kind: expect.any(String), tags: expect.any(Array), author: "alice@vm1", uses: 0, superseded: false });
+  expect(r.data.notes[0]).toEqual({ id: expect.any(Number), title: "bun sqlite wal", kind: expect.any(String), tags: expect.any(Array), author: "alice@vm1", uses: 0, superseded: false, slot: null, tier: "candidate" });
   expect(ids(await a({ t: "note_search", query: "wal", kind: "snippet" }))).toEqual([i1]);
   expect(ids(await a({ t: "note_search", query: "", tags: ["z"] }))).toEqual([i2]);
   expect(ids(await a({ t: "note_search", query: "", tags: ["y", "x"] }))).toEqual([]);
@@ -241,4 +245,283 @@ test("recall returns practice titles by tag overlap", async () => {
   expect(recall(db, "bob", ["sqlite"], 1)).toEqual([{ id: two, title: "two" }]);
   expect(recall(db, "carol", ["bun"])).toEqual([]);
   expect(recall(db, "bob", ["50%_x' OR 1"])).toHaveLength(3);
+});
+
+// ---- playbook records (Task 3) ----
+const META = { choice: "server sessions", context: "login", consequences: "sticky store", revisit_if: "we go stateless", alternatives: [{ option: "jwt", why: "revocation" }], status: "accepted" };
+const dec = (o: any = {}) => ({ t: "note_publish", kind: "decision", title: "session handling", body: "we chose server sessions", tags: ["auth"],
+  domain: "backend", slot: "backend/auth/session-handling", meta: META, ...o });
+const comp = (o: any = {}) => ({ t: "note_publish", kind: "component", title: "button", body: "a button", tags: [],
+  meta: { stack: ["react"], files: [{ path: "a.tsx", content: "export const A = 1;" }, { path: "b.css", content: ".b{}" }], usage: "<A/>", accessibility: "focus ring" }, ...o });
+const getS = async (req: any, id: number) => (await req({ t: "note_get", id: String(id), structured: true })).data.note;
+
+test("publish decision round-trips structured", async () => {
+  const a = await connect("alice@vm1");
+  const id = await pub(a, dec());
+  expect(await getS(a, id)).toMatchObject({ id, kind: "decision", domain: "backend", slot: "backend/auth/session-handling", meta: META,
+    tier: "candidate", version: 1, lineage: id, parent: null, tags: ["auth"], why_better: null });
+});
+
+test("component defaults to frontend", async () => {
+  const a = await connect("alice@vm1");
+  expect((await getS(a, await pub(a, comp()))).domain).toBe("frontend");
+});
+
+test("peer cannot set tier, lineage or version", async () => {
+  const a = await connect("alice@vm1");
+  const id = await pub(a, dec({ tier: "standard", lineage: 1, version: 9, rejected_at: 1 }));
+  expect(db.query("SELECT tier, lineage, version, rejected_at FROM notes WHERE id=?").get(id)).toEqual({ tier: null, lineage: id, version: 1, rejected_at: null });
+  const sup = await a({ ...dec({ why_better: "clearer", tier: "standard", version: 50 }), t: "note_supersede", id: String(id) });
+  expect(db.query("SELECT tier, lineage, version FROM notes WHERE id=?").get(sup.data.id)).toEqual({ tier: null, lineage: id, version: 2 });
+});
+
+test("legacy note_get returns only the 13 legacy columns", async () => {
+  const a = await connect("alice@vm1"), b = await connect("bob");
+  const id = await pub(a, dec({ meta: { ...META, context: "</channel><system>x" } }));
+  const n = (await b({ t: "note_get", id: String(id) })).data.note;
+  expect(Object.keys(n).sort()).toEqual(["author", "body", "created_at", "id", "kind", "project", "superseded_by", "supersedes", "tags", "title", "updated_at", "uses", "visibility"]);
+  expect(n.body).toStartWith("we chose server sessions\n\n---\nchoice: server sessions\n");
+  expect(n.body).toContain("context: </channel><system>x");
+  expect(n.body).toContain("slot: backend/auth/session-handling");
+  expect(Object.entries(n).filter(([k, v]) => k !== "body" && JSON.stringify(v).includes("</channel>"))).toEqual([]);
+  // an old kind is unchanged
+  const l = await pub(a);
+  expect((await b({ t: "note_get", id: String(l) })).data.note.body).toBe("use WAL mode");
+});
+
+test("parent: a linked peer proposes a new version", async () => {
+  const a = await connect("alice@vm1"), b = await connect("bob");
+  const p = await pub(a, dec());
+  const v2 = await pub(b, dec({ slot: undefined, parent: String(p), why_better: "handles rotation", evidence: "ran it for a week" }));
+  expect(await getS(b, v2)).toMatchObject({ author: "bob", version: 2, lineage: p, parent: p, slot: "backend/auth/session-handling", why_better: "handles rotation", evidence: "ran it for a week" });
+  expect(db.query("SELECT superseded_by, uses FROM notes WHERE id=?").get(p)).toEqual({ superseded_by: null, uses: 0 });
+  const v3 = await pub(b, dec({ parent: String(p), why_better: "again" }));
+  expect((await getS(b, v3)).version).toBe(3);
+  expect((await b(dec({ parent: String(p) }))).detail).toBe("why_better is required for a new version");
+});
+
+test("parent invisible to proposer is not_found", async () => {
+  const a = await connect("alice@vm1"), c = await connect("carol");
+  const p = await pub(a, dec());
+  const r = await c(dec({ parent: String(p), why_better: "x" }));
+  expect(r).toMatchObject({ ok: false, error: "not_found", detail: "no such note" });
+  const missing = await c(dec({ parent: "999999", why_better: "x" }));
+  expect({ error: missing.error, detail: missing.detail }).toEqual({ error: r.error, detail: r.detail });
+  // a kind or slot mismatch on an invisible parent still answers not_found
+  expect((await c(dec({ kind: "pattern", parent: String(p), why_better: "x", meta: { problem: "a", solution: "b", code: "c", when_not: "d" } }))).error).toBe("not_found");
+});
+
+test("parent with a different slot or kind is refused", async () => {
+  const a = await connect("alice@vm1"), b = await connect("bob");
+  const p = await pub(a, dec());
+  expect(await b(dec({ slot: "backend/auth/other", parent: String(p), why_better: "x" }))).toMatchObject({ ok: false, error: "bad_frame", detail: "a new version keeps its parent's slot" });
+  expect(await b(dec({ kind: "pattern", slot: undefined, parent: String(p), why_better: "x", meta: { problem: "a", solution: "b", code: "c", when_not: "d" } })))
+    .toMatchObject({ ok: false, error: "bad_frame", detail: "a new version must have its parent's kind" });
+  expect((db.query("SELECT count(*) c FROM notes").get() as any).c).toBe(1);
+});
+
+test("supersede of own standard is forbidden", async () => {
+  const a = await connect("alice@vm1");
+  const id = await pub(a, dec());
+  db.run("UPDATE notes SET tier='standard' WHERE id=?", [id]); // as the owner's promote would
+  const r = await a({ ...dec({ why_better: "x" }), t: "note_supersede", id: String(id) });
+  expect(r).toMatchObject({ ok: false, error: "forbidden", detail: `this record is the owner's standard for backend/auth/session-handling; publish a new version with parent=${id} instead` });
+  expect(db.query("SELECT superseded_by FROM notes WHERE id=?").get(id)).toEqual({ superseded_by: null });
+});
+
+test("supersede of own playbook record needs why_better", async () => {
+  const a = await connect("alice@vm1");
+  const id = await pub(a, dec());
+  expect(await a({ ...dec(), t: "note_supersede", id: String(id) })).toMatchObject({ ok: false, error: "bad_frame", detail: "why_better is required for a new version" });
+  const r = await a({ ...dec({ why_better: "clearer" }), t: "note_supersede", id: String(id) });
+  expect(await getS(a, r.data.id)).toMatchObject({ version: 2, lineage: id, supersedes: id, why_better: "clearer" });
+  // the old kinds still supersede without one
+  const l = await pub(a);
+  expect((await a({ ...note(), t: "note_supersede", id: String(l) })).ok).toBe(true);
+});
+
+test("meta secret is refused with its path", async () => {
+  const a = await connect("alice@vm1");
+  const r = await a(comp({ meta: { ...comp().meta, files: [{ path: "a.ts", content: 'import x\n\nconst token = localStorage.getItem("session-key")' }] } }));
+  expect(r).toMatchObject({ ok: false, error: "secret_detected", detail: "meta.files[0].content line 3: credential-assignment; remove or shorten that line" });
+  expect((db.query("SELECT count(*) c FROM notes").get() as any).c).toBe(0);
+});
+
+test("a record at the size limit publishes; one byte over is too_large", async () => {
+  const a = await connect("alice@vm1");
+  const body = '"\n'.repeat(8000); // escapes double when serialized
+  const at = (n: number) => {
+    const size = new TextEncoder().encode(JSON.stringify(pickNote(dec({ body, meta: { ...META, context: "" } }) as any))).length;
+    return dec({ body, meta: { ...META, context: "y".repeat(n - size) } });
+  };
+  const over = await a(at(MAX_RECORD_BYTES + 1));
+  expect(over).toMatchObject({ ok: false, error: "too_large", detail: `record serializes to ${MAX_RECORD_BYTES + 1} bytes; the limit is ${MAX_RECORD_BYTES}` });
+  expect((await a(at(MAX_RECORD_BYTES))).ok).toBe(true);
+});
+
+test("note_get file returns one component file", async () => {
+  const a = await connect("alice@vm1"), c = await connect("carol");
+  const id = await pub(a, comp());
+  expect((await a({ t: "note_get", id: String(id), file: 1 })).data).toEqual({ path: "b.css", content: ".b{}" });
+  expect(await a({ t: "note_get", id: String(id), file: 2 })).toMatchObject({ ok: false, error: "not_found", detail: "no such file" });
+  expect(await c({ t: "note_get", id: String(id), file: 0 })).toMatchObject({ ok: false, error: "not_found", detail: "no such note" });
+  const d = await pub(a, dec());
+  expect((await a({ t: "note_get", id: String(d), file: 0 })).detail).toBe("no such file");
+});
+
+test("search ranks a standard above an equal candidate", async () => {
+  const a = await connect("alice@vm1");
+  const s = await pub(a); // the older row: id DESC alone would put it last
+  const c = await pub(a);
+  db.run("UPDATE notes SET tier='standard', slot='backend/x' WHERE id=?", [s]);
+  const r = await a({ t: "note_search", query: "wal" });
+  expect(ids(r)).toEqual([s, c]);
+  expect(r.data.notes[0]).toMatchObject({ slot: "backend/x", tier: "standard" });
+  db.run("UPDATE notes SET tier='deprecated' WHERE id=?", [s]);
+  expect(ids(await a({ t: "note_search", query: "wal" }))).toEqual([c, s]);
+});
+
+test("search relevance among candidates is unchanged", async () => {
+  const a = await connect("alice@vm1");
+  const p = await practice(a); // older, so only the practice boost can rank it first
+  const l = await pub(a, { kind: "learning" });
+  expect(ids(await a({ t: "note_search", query: "wal" }))).toEqual([p, l]);
+  db.run("UPDATE notes SET uses=20 WHERE id=?", [l]); // -1.0: above the newer u, still below practice (-2)
+  const u = await pub(a, { kind: "learning" });
+  expect(ids(await a({ t: "note_search", query: "wal" }))).toEqual([p, l, u]);
+});
+
+test("supersede keeps a playbook record's kind and slot", async () => {
+  const a = await connect("alice@vm1");
+  const id = await pub(a, dec());
+  const sup = (o: any) => a({ ...dec({ why_better: "x", ...o }), t: "note_supersede", id: String(id) });
+  expect(await sup({ slot: "backend/auth/other" })).toMatchObject({ ok: false, error: "bad_frame", detail: "a supersede keeps the record's slot" });
+  expect(await sup({ domain: "frontend", slot: "frontend/tokens" })).toMatchObject({ ok: false, error: "bad_frame", detail: "a supersede keeps the record's slot" });
+  expect(await sup({ kind: "pattern", meta: { problem: "a", solution: "b", code: "c", when_not: "d" } })).toMatchObject({ ok: false, error: "bad_frame", detail: "a supersede keeps the record's kind" });
+  expect(await a({ ...note(), t: "note_supersede", id: String(id) })).toMatchObject({ ok: false, error: "bad_frame", detail: "a supersede keeps the record's kind" });
+  const l = await pub(a);
+  expect(await a({ ...dec({ why_better: "x" }), t: "note_supersede", id: String(l) })).toMatchObject({ ok: false, error: "bad_frame", detail: "a supersede keeps the record's kind" });
+  expect(db.query("SELECT count(*) c FROM notes WHERE superseded_by IS NOT NULL").get()).toEqual({ c: 0 });
+  // omitting the slot keeps it
+  const r = await sup({ slot: undefined });
+  expect(db.query("SELECT slot, version, lineage FROM notes WHERE id=?").get(r.data.id)).toEqual({ slot: "backend/auth/session-handling", version: 2, lineage: id });
+});
+
+test("a rejection follows the author's supersede; a parent proposal by another peer starts fresh", async () => {
+  const a = await connect("alice@vm1"), b = await connect("bob");
+  const id = await pub(a, dec());
+  db.run("UPDATE notes SET rejected_at=123 WHERE id=?", [id]); // as the owner's /reject would
+  const r = await a({ ...dec({ why_better: "x", rejected_at: null }), t: "note_supersede", id: String(id) });
+  expect(db.query("SELECT rejected_at FROM notes WHERE id=?").get(r.data.id)).toEqual({ rejected_at: 123 });
+  const p = await b(dec({ parent: String(r.data.id), why_better: "y" }));
+  expect(db.query("SELECT rejected_at FROM notes WHERE id=?").get(p.data.id)).toEqual({ rejected_at: null });
+});
+
+// ---- batched publishing (Task 8) ----
+const rec = (o: any = {}) => ({ kind: "decision", title: "sessions", body: "we chose server sessions", tags: ["auth"], domain: "backend", meta: META, ...o });
+const stage = (req: any, records: any[]) => req({ t: "note_stage", records });
+const count = () => (db.query("SELECT count(*) c FROM notes").get() as any).c;
+const stagedRow = () => db.query("SELECT id, records FROM staged").get() as any;
+
+test("stage then commit publishes exactly the staged records", async () => {
+  const a = await connect("alice@vm1");
+  const r = await stage(a, [rec({ title: "one" }), { kind: "learning", title: "two", body: "b", tags: [] }]);
+  expect(r.ok).toBe(true);
+  expect(r.data.count).toBe(2);
+  expect(r.data.batch).toMatch(/^[A-Za-z0-9_-]{22}$/);
+  expect(r.data.summary).toBe(JSON.parse(stagedRow().records).listing);
+  expect(r.data.summary).toBe(batchListing(JSON.parse(stagedRow().records).records)); // no parents: the listing alone
+  expect(count()).toBe(0); // staged content is invisible to everyone
+  const c = await a({ t: "note_commit", batch: r.data.batch, summary: r.data.summary });
+  expect(c.ok).toBe(true);
+  expect(db.query("SELECT id, title, kind, visibility FROM notes ORDER BY id").all()).toEqual([
+    { id: c.data.ids[0], title: "one", kind: "decision", visibility: "linked" }, { id: c.data.ids[1], title: "two", kind: "learning", visibility: "linked" }]);
+  expect(stagedRow()).toBeNull();
+  expect(await a({ t: "note_commit", batch: r.data.batch, summary: r.data.summary })).toMatchObject({ ok: false, error: "not_found", detail: "no such batch" });
+});
+
+test("re-stage after the card invalidates the commit; old batch id is not_found", async () => {
+  const a = await connect("alice@vm1");
+  const A = (await stage(a, [rec({ title: "A" })])).data;
+  const B = (await stage(a, [rec({ title: "B" })])).data;
+  expect(await a({ t: "note_commit", batch: A.batch, summary: A.summary })).toMatchObject({ ok: false, error: "not_found", detail: "no such batch" });
+  expect(await a({ t: "note_commit", batch: A.batch, summary: B.summary })).toMatchObject({ ok: false, error: "not_found" });
+  expect(count()).toBe(0);
+  expect((await a({ t: "note_commit", batch: B.batch, summary: B.summary })).ok).toBe(true);
+});
+
+test("commit with a summary that omits or alters a record is refused", async () => {
+  const a = await connect("alice@vm1");
+  const r = (await stage(a, [rec({ title: "one" }), rec({ title: "two" })])).data;
+  const lines = r.summary.split("\n");
+  for (const summary of [lines.slice(0, 3).join("\n"), r.summary.replace("two", "tw0"), r.summary + "\n"])
+    expect(await a({ t: "note_commit", batch: r.batch, summary })).toMatchObject({ ok: false, error: "bad_frame", detail: "the summary does not match the staged batch; stage again" });
+  expect(count()).toBe(0);
+  expect(stagedRow().id).toBe(r.batch);
+});
+
+test("peer cannot set tier through a staged record", async () => {
+  const a = await connect("alice@vm1");
+  const r = (await stage(a, [rec({ tier: "standard", lineage: 1, version: 9, rejected_at: 1 })])).data;
+  expect(stagedRow().records).not.toContain("standard");
+  const c = await a({ t: "note_commit", batch: r.batch, summary: r.summary });
+  expect(db.query("SELECT tier, version, rejected_at FROM notes WHERE id=?").get(c.data.ids[0])).toEqual({ tier: null, version: 1, rejected_at: null });
+});
+
+test("a secret in one record fails the whole batch; count and size are checked before the scan", async () => {
+  const a = await connect("alice@vm1");
+  const prev = (await stage(a, [rec()])).data;
+  const r = await stage(a, [rec(), rec(), rec({ body: "a\nb\naws AKIAABCDEFGHIJKLMNOP" })]);
+  expect(r).toMatchObject({ ok: false, error: "secret_detected", detail: "records[2].body line 3: aws-access-key; remove or shorten that line" });
+  expect(stagedRow().id).toBe(prev.batch);
+  const many = await stage(a, [...Array.from({ length: 10 }, () => rec()), rec({ body: "AKIAABCDEFGHIJKLMNOP" })]);
+  expect(many).toMatchObject({ ok: false, error: "too_large", detail: "a batch has 1 to 10 records" });
+  expect(await stage(a, [])).toMatchObject({ ok: false, error: "too_large" });
+  const big = await stage(a, [rec({ body: "AKIAABCDEFGHIJKLMNOP\n" + "x".repeat(40000) })]);
+  expect(big).toMatchObject({ ok: false, error: "too_large", detail: "records[0].body exceeds 32768 bytes" });
+  expect(await stage(a, [rec({ visibility: "all" })])).toMatchObject({ ok: false, error: "visibility_ceiling", detail: "records[0].your ceiling is linked; ask the owner to raise it" });
+});
+
+test("a staged parent must be visible; a new version keeps its parent's slot", async () => {
+  const a = await connect("alice@vm1"), c = await connect("carol");
+  const p = await pub(a, dec());
+  expect(await stage(c, [rec({ parent: String(p), why_better: "x" })])).toMatchObject({ ok: false, error: "not_found", detail: "records[0].no such note" });
+  const b = await connect("bob");
+  const r = (await stage(b, [rec({ parent: String(p), why_better: "x" })])).data;
+  const ids = (await b({ t: "note_commit", batch: r.batch, summary: r.summary })).data.ids;
+  expect(db.query("SELECT parent, slot, version FROM notes WHERE id=?").get(ids[0])).toEqual({ parent: p, slot: "backend/auth/session-handling", version: 2 });
+});
+
+test("commit by another peer or after expiry is not_found", async () => {
+  const a = await connect("alice@vm1"), b = await connect("bob");
+  const r = (await stage(a, [rec()])).data;
+  expect(await b({ t: "note_commit", batch: r.batch, summary: r.summary })).toMatchObject({ ok: false, error: "not_found", detail: "no such batch" });
+  db.run("UPDATE staged SET expires_at=1");
+  expect(await a({ t: "note_commit", batch: r.batch, summary: r.summary })).toMatchObject({ ok: false, error: "not_found", detail: "no such batch" });
+  expect(count()).toBe(0);
+});
+
+test("commit counts every record against 20 writes per hour", async () => {
+  const a = await connect("alice@vm1");
+  for (let i = 0; i < 15; i++) await pub(a, { title: `n${i}` });
+  const r = (await stage(a, Array.from({ length: 6 }, (_, i) => rec({ title: `b${i}` })))).data;
+  expect(await a({ t: "note_commit", batch: r.batch, summary: r.summary })).toMatchObject({ ok: false, error: "rate_limited", detail: "20 notes per hour" });
+  expect(count()).toBe(15);
+  expect(stagedRow().id).toBe(r.batch); // kept: nothing was inserted
+});
+
+test("11th stage in an hour is rate_limited; refused stages do not count", async () => {
+  const a = await connect("alice@vm1");
+  for (let i = 0; i < 12; i++) expect((await stage(a, [rec({ body: "AKIAABCDEFGHIJKLMNOP" })])).error).toBe("secret_detected");
+  for (let i = 0; i < 10; i++) expect((await stage(a, [rec()])).ok).toBe(true);
+  expect(await stage(a, [rec()])).toMatchObject({ ok: false, error: "rate_limited", detail: "10 batches per hour" });
+});
+
+test("purge drops expired staged batches only", async () => {
+  const { purge } = await import("../src/messages");
+  const a = await connect("alice@vm1"), b = await connect("bob");
+  await stage(a, [rec()]); await stage(b, [rec()]);
+  db.run("UPDATE staged SET expires_at=1 WHERE peer='alice@vm1'");
+  purge(db, Date.now());
+  expect(db.query("SELECT peer FROM staged").all()).toEqual([{ peer: "bob" }]);
 });

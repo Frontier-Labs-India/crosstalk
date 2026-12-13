@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation
+    url: https://crosstalk.frontier-labs.in/docs/
+    about: Getting started, cookbook, troubleshooting and the security model.
+  - name: Questions and ideas
+    url: https://github.com/Frontier-Labs-India/crosstalk/discussions
+    about: Ask a question or discuss an idea in GitHub Discussions.
+  - name: Report a vulnerability
+    url: https://github.com/Frontier-Labs-India/crosstalk/security/advisories/new
+    about: Please report security issues privately, not as an issue.

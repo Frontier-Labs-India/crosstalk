@@ -21,7 +21,11 @@ const outcome = (w: WebSocket) => new Promise<string>((res) => {
   w.onerror = () => res("error");
   w.onclose = () => res("closed");
 });
-const next = (w: WebSocket) => new Promise<any>((res) => { w.addEventListener("message", (e) => res(JSON.parse(String(e.data))), { once: true }); });
+// The next frame after the hub's hello (sent on every connect).
+const next = (w: WebSocket) => new Promise<any>((res) => {
+  const on = (e: MessageEvent) => { const f = JSON.parse(String(e.data)); if (f.t === "hello") return; w.removeEventListener("message", on); res(f); };
+  w.addEventListener("message", on);
+});
 const status = async (headers: Record<string, string>, path = "/v1/ws") =>
   (await fetch(`http://${base}${path}`, { headers: { Upgrade: "websocket", Connection: "Upgrade", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Version": "13", ...headers } })).status;
 
@@ -154,6 +158,22 @@ test("recall: 200 with token, 401 without or revoked, 403 with Origin", async ()
   revoke(db, "rc2", Date.now());
   expect((await get("/v1/notes/recall", { Authorization: `Bearer ${t2}` })).status).toBe(401);
 });
+test("hello frame announces the playbook cap on connect", async () => {
+  const t = mkPeer("hello1");
+  const w = ws(`ws://${base}/v1/ws`, { Authorization: `Bearer ${t}` });
+  const first = new Promise<any>((res) => { w.addEventListener("message", (e) => res(JSON.parse(String(e.data))), { once: true }); w.addEventListener("error", () => res("error")); });
+  expect(await first).toEqual({ v: 1, t: "hello", caps: ["playbook"] });
+});
+test("recall returns standards and caps alongside practice notes", async () => {
+  const t = mkPeer("rc4");
+  publish("rc4", "use bun practice", "bun");
+  const id = Number(db.query(`INSERT INTO notes(author,project,kind,title,body,tags,visibility,created_at,updated_at,domain,slot,tier)
+    VALUES('rc4','rc4','decision','bun everywhere','b','bun','all',1,1,'tooling','tooling/runtime','standard')`).run().lastInsertRowid);
+  const r = (await (await get("/v1/notes/recall?tags=bun", { Authorization: `Bearer ${t}` })).json()) as any;
+  expect(r.caps).toEqual(["playbook"]);
+  expect(r.notes.map((n: any) => n.title)).toContain("use bun practice");
+  expect(r.standards).toContainEqual({ id, slot: "tooling/runtime", title: "bun everywhere" });
+});
 test("recall does not supersede live socket", async () => {
   const t = mkPeer("rc3");
   const w = ws(`ws://${base}/v1/ws`, { Authorization: `Bearer ${t}` });
@@ -203,7 +223,7 @@ test("announce: no frame before tick, one on tick, not re-pushed by a later tick
   const w = ws(`ws://${base}/v1/ws`, { Authorization: `Bearer ${t}` });
   await outcome(w);
   const got: any[] = [];
-  w.addEventListener("message", (e) => got.push(JSON.parse(String(e.data))));
+  w.addEventListener("message", (e) => { const f = JSON.parse(String(e.data)); if (f.t !== "hello") got.push(f); });
   announce(db, "ping", Date.now());
   await Bun.sleep(50);
   expect(got).toEqual([]);
@@ -293,4 +313,90 @@ test("clientIp: X-Real-IP only from a loopback peer; otherwise the socket addres
   // HUB_TRUST_PROXY (compose: the hub is reachable only from Caddy on a private network): X-Real-IP from any socket
   expect(clientIp("172.18.0.2", "203.0.113.7", true)).toBe("203.0.113.7");
   expect(clientIp("172.18.0.2", null, true)).toBe("172.18.0.2");
+});
+
+// ---- frame caps and byte rate (Task 3) ----
+const collect = (w: WebSocket) => { const got: any[] = []; w.addEventListener("message", (e) => { const f = JSON.parse(String(e.data)); if (f.t !== "hello") got.push(f); }); return got; };
+const until = async (f: () => boolean, ms = 5000) => { for (let i = 0; i < ms / 10 && !f(); i++) await Bun.sleep(10); };
+const stage = (ref: string, n: number) => JSON.stringify({ v: 1, t: "note_stage", ref, records: [{ kind: "learning", title: "t", body: "x".repeat(n), tags: [] }] });
+
+test("non-stage frame over 131072 bytes is too_large", async () => {
+  const w = ws(`ws://${base}/v1/ws`, { Authorization: `Bearer ${mkPeer("fc1")}` });
+  await outcome(w);
+  const got = collect(w);
+  w.send(JSON.stringify({ v: 1, t: "send", ref: "big", to: "nobody", body: "x".repeat(131072) }));
+  w.send(JSON.stringify({ v: 1, t: "peers", ref: "small" }));
+  await until(() => got.length >= 2);
+  expect(got[0]).toMatchObject({ ref: "", ok: false, error: "too_large", detail: "frame exceeds 131072 bytes" }); // refused unparsed, so no ref
+  expect(got[1]).toMatchObject({ ref: "small", ok: true });
+});
+
+test("note_stage frame of 900 KB passes the size gate", async () => {
+  const w = ws(`ws://${base}/v1/ws`, { Authorization: `Bearer ${mkPeer("fc2")}` });
+  await outcome(w);
+  const got = collect(w);
+  w.send(stage("s1", 900_000));
+  await until(() => got.length >= 1);
+  expect(got[0].ref).toBe("s1");
+  expect(got[0].detail).not.toBe("frame exceeds 131072 bytes"); // the handler answered: the frame passed the gate
+  expect(got[0].detail).toBe("records[0].body exceeds 32768 bytes");
+});
+
+test("byte rate over 4 MiB per minute is rate_limited without parsing", async () => {
+  const w = ws(`ws://${base}/v1/ws`, { Authorization: `Bearer ${mkPeer("fc3")}` });
+  await outcome(w);
+  const got = collect(w);
+  for (let i = 0; i < 5; i++) w.send(stage(`s${i}`, 900_000));
+  await until(() => got.length >= 5);
+  w.send(JSON.stringify({ v: 1, t: "peers", ref: "p" }));
+  await until(() => got.length >= 6);
+  expect(got.slice(0, 4).map((f) => f.error)).not.toContain("rate_limited");
+  expect(got[4]).toMatchObject({ ref: "", ok: false, error: "rate_limited", detail: "too much data; slow down" });
+  expect(got[5]).toMatchObject({ ref: "", ok: false, error: "rate_limited" });
+});
+
+test("byte budget is per peer: a reconnect stays limited; it frees once the window passes", async () => {
+  let clock = 1_000_000;
+  const h = startHub({ db, port: 0, now: () => clock });
+  const t = mkPeer("fc4");
+  const conn = async () => { const w = ws(`ws://127.0.0.1:${h.port}/v1/ws`, { Authorization: `Bearer ${t}` }); await outcome(w); return { w, got: collect(w) }; };
+  try {
+    let c = await conn();
+    for (let i = 0; i < 5; i++) c.w.send(stage(`s${i}`, 900_000));
+    await until(() => c.got.length >= 5);
+    expect(c.got[4].error).toBe("rate_limited");
+    c.w.close();
+    c = await conn(); // a reconnect does not reset the budget
+    c.w.send(JSON.stringify({ v: 1, t: "peers", ref: "p1" }));
+    await until(() => c.got.length >= 1);
+    expect(c.got[0]).toMatchObject({ ref: "", error: "rate_limited" });
+    clock += 90_000; // next window, half way: prev (about 4.6 MB) weighs half
+    c.w.send(JSON.stringify({ v: 1, t: "peers", ref: "p2" }));
+    await until(() => c.got.length >= 2);
+    expect(c.got[1]).toMatchObject({ ref: "p2", ok: true });
+    clock += 120_000; // two windows later the peer's entry is dropped on tick
+    h.tick();
+    c.w.send(JSON.stringify({ v: 1, t: "peers", ref: "p3" }));
+    await until(() => c.got.length >= 3);
+    expect(c.got[2]).toMatchObject({ ref: "p3", ok: true });
+  } finally { h.stop(); }
+});
+
+test("an oversized non-stage frame is refused before parsing; a malformed frame is parsed once", async () => {
+  const w = ws(`ws://${base}/v1/ws`, { Authorization: `Bearer ${mkPeer("fc5")}` });
+  await outcome(w);
+  const got = collect(w);
+  const parse = spyOn(JSON, "parse");
+  try {
+    w.send(JSON.stringify({ v: 1, t: "send", ref: "big", to: "x", body: "y".repeat(200_000) }));
+    await until(() => got.length >= 1);
+    expect(got[0]).toMatchObject({ ref: "", error: "too_large", detail: "frame exceeds 131072 bytes" });
+    const big = parse.mock.calls.filter((c) => typeof c[0] === "string" && c[0].length > 100_000).length;
+    expect(big).toBe(0);
+    parse.mockClear();
+    w.send('{"v":1,"t":"send","ref":"m1","to":5,"body":"' + "z".repeat(1000) + '"}');
+    await until(() => got.length >= 2);
+    expect(got[1]).toMatchObject({ ref: "m1", error: "bad_frame" });
+    expect(parse.mock.calls.filter((c) => typeof c[0] === "string" && c[0].includes("zzzz")).length).toBe(1);
+  } finally { parse.mockRestore(); }
 });

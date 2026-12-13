@@ -1,0 +1,28 @@
+#cloud-config
+# crosstalk hub on an Oracle Cloud VM (Ubuntu 24.04 image, x86 or Ampere). Guide: docs/hosting/oracle.md
+# Paste as "cloud-init script" when creating the instance. It installs Docker, opens 80/443 in the image's own
+# firewall (the VCN security list must allow them too) and runs the hub with Docker Compose + Caddy on
+# <public-ip-with-dashes>.sslip.io. No tokens here: user data is readable from the instance metadata, and cloud-init
+# output is logged, so no invite is minted either. Afterwards, over SSH:
+#   cd /opt/crosstalk/deploy/compose && sudo docker compose exec hub crossctl-admin invite laptop
+#   sudo /opt/crosstalk/scripts/crosstalk-hub-init --target sslip --telegram-token - --owner-id <id>   # optional bot
+package_update: true
+packages:
+  - docker.io
+  - docker-compose-v2
+  - git
+  - curl
+runcmd:
+  - systemctl enable --now docker
+  # Oracle's Ubuntu images end the INPUT chain with a REJECT rule: accept 80/443 just before it, and persist.
+  - - sh
+    - -c
+    - |
+      n="$(iptables -L INPUT --line-numbers | awk '$2 == "REJECT" {print $1; exit}')"
+      for p in 443 80; do
+        iptables -C INPUT -p tcp --dport "$p" -m state --state NEW -j ACCEPT 2>/dev/null ||
+          iptables -I INPUT "${n:-1}" -p tcp --dport "$p" -m state --state NEW -j ACCEPT
+      done
+      command -v netfilter-persistent >/dev/null && netfilter-persistent save || true
+  - [sh, -c, "[ -d /opt/crosstalk/.git ] || git clone https://github.com/Frontier-Labs-India/crosstalk /opt/crosstalk"]
+  - [/opt/crosstalk/scripts/crosstalk-hub-init, --target, sslip, --yes, --no-invite]

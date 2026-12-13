@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "../src/db";
 import { enroll, newInvite, authenticate, isLinked, link, revoke } from "../src/auth";
-import { EFFECT_PARTY, handleBotCallback, handleMessage, notifyAskReply, notifyJoin, pollTelegram, setBotProfile, setOwnerCommands, type BotApi, type BotCtx } from "../src/telegram";
+import { kvGet } from "../src/db";
+import { DIGEST_EVERY_MS, maybeDigest, EFFECT_PARTY, handleBotCallback, handleMessage, notifyAskReply, notifyJoin, pollTelegram, setBotProfile, setOwnerCommands, type BotApi, type BotCtx } from "../src/telegram";
 
 const OWNER = 42;
 const calls: any[] = [];
@@ -296,9 +297,10 @@ test("/start, /help and plain text show the menu; a typing action precedes comma
   for (const s of says()) {
     expect(s.text).toStartWith("\u{1F44B} crosstalk hub");
     expect(s.text).toContain("/invite");
-    expect(s.kb.flat().map((b: any) => [b.text, b.style])).toEqual([["\u2795 Invite a machine", "primary"], ["\u{1F5A5}\ufe0f Machines", "primary"], ["\u{1F4DD} Notes", "primary"], ["\u2753 Help", "primary"], ["\u{1F4AC} Ask a machine", "primary"]]);
+    expect(s.kb.flat().map((b: any) => [b.text, b.style])).toEqual([["\u2795 Invite a machine", "primary"], ["\u{1F5A5}\ufe0f Machines", "primary"], ["\u{1F4DD} Notes", "primary"], ["\u2753 Help", "primary"], ["\u{1F4AC} Ask a machine", "primary"],
+      ["\u{1F4DA} Standards", "primary"], ["\u{1F5F3}\ufe0f Candidates", "primary"]]);
     const nonce = /^b:([A-Za-z0-9_-]{22}):0$/.exec(s.kb[0][0].callback_data)![1];
-    expect(s.kb.flat().map((b: any) => b.callback_data)).toEqual([0, 1, 2, 3, 4].map((i) => `b:${nonce}:${i}`));
+    expect(s.kb.flat().map((b: any) => b.callback_data)).toEqual([0, 1, 2, 3, 4, 5, 6].map((i) => `b:${nonce}:${i}`));
   }
   expect(calls[0]).toEqual({ m: "typing" });
 });
@@ -645,6 +647,7 @@ test("setBotProfile sets the bot's name, description and short description, each
   expect(logged.join("\n")).toContain("setMyName");
 });
 
+const NP = { link_preview_options: { is_disabled: true } };
 test("setOwnerCommands scopes the command list to the owner's chat; say sends plain text with confirm buttons", async () => {
   const sent: any[] = [];
   const f = spyOn(globalThis, "fetch").mockImplementation((async (u: any, init: any) => {
@@ -663,16 +666,18 @@ test("setOwnerCommands scopes the command list to the owner's chat; say sends pl
   f.mockRestore();
   expect(sent[6].b.reply_markup).toEqual({ inline_keyboard: [[
     { text: "\u2705 Allow", callback_data: "a:3", style: "success" }, { text: "\u26D4 Deny", callback_data: "d:3", style: "danger" }]] });
-  expect(sent[3].b).toEqual({ chat_id: OWNER, text: "line", reply_markup: { inline_keyboard: [[{ text: "Copy", copy_text: { text: "curl x" } }]] } });
-  expect(sent[4].b).toEqual({ chat_id: OWNER, message_id: 5, text: "e", reply_markup: { inline_keyboard: [[{ text: "L", callback_data: "l:n:0" }]] } });
-  expect(sent[5].b).toEqual({ chat_id: OWNER, message_id: 5, text: "e2" });
+  expect(sent[3].b).toEqual({ chat_id: OWNER, ...NP, text: "line", reply_markup: { inline_keyboard: [[{ text: "Copy", copy_text: { text: "curl x" } }]] } });
+  expect(sent[4].b).toEqual({ chat_id: OWNER, ...NP, message_id: 5, text: "e", reply_markup: { inline_keyboard: [[{ text: "L", callback_data: "l:n:0" }]] } });
+  expect(sent[5].b).toEqual({ chat_id: OWNER, ...NP, message_id: 5, text: "e2" });
   for (const x of sent) expect(x.b.parse_mode).toBeUndefined();
+  // R25: Telegram never fetches a link preview of a URL a peer chose
+  for (const x of sent.filter((x) => x.m === "sendMessage" || x.m === "editMessageText")) expect(x.b.link_preview_options).toEqual({ is_disabled: true });
   expect(sent[0].m).toBe("setMyCommands");
   expect(sent[0].b.scope).toEqual({ type: "chat", chat_id: OWNER });
   expect(sent[0].b.commands.map((c: any) => c.command)).toContain("revoke");
-  expect(sent[1].b).toEqual({ chat_id: OWNER, text: "hi", reply_markup: { inline_keyboard: [[
+  expect(sent[1].b).toEqual({ chat_id: OWNER, ...NP, text: "hi", reply_markup: { inline_keyboard: [[
     { text: "\u2705 Confirm", callback_data: "c:N", style: "danger" }, { text: "\u2716\ufe0f Cancel", callback_data: "x:N" }]] } });
-  expect(sent[2].b).toEqual({ chat_id: OWNER, text: "plain" });
+  expect(sent[2].b).toEqual({ chat_id: OWNER, ...NP, text: "plain" });
 });
 
 test("say with an effect sends message_effect_id; a 400 for it is retried once without; other failures are not retried; typing is a chat action", async () => {
@@ -689,7 +694,7 @@ test("say with an effect sends message_effect_id; a 400 for it is retried once w
   const api = fetchTelegram("T", OWNER);
   expect(await api.say("party", undefined, undefined, EFFECT_PARTY)).toBe(78);
   expect(sent.map((x) => x.b)).toEqual([
-    { chat_id: OWNER, text: "party", message_effect_id: EFFECT_PARTY }, { chat_id: OWNER, text: "party" }]);
+    { chat_id: OWNER, ...NP, text: "party", message_effect_id: EFFECT_PARTY }, { chat_id: OWNER, ...NP, text: "party" }]);
   sent.length = 0; fail = 500;
   await expect(api.say("x", undefined, undefined, EFFECT_THUMBS)).rejects.toThrow("http 500");
   expect(sent.length).toBe(1);
@@ -715,11 +720,11 @@ test("a 400 on a styled keyboard or an effect is retried once without style and 
   expect(await api.send("req", 4)).toBe(79);
   expect(sent[1].b.reply_markup).toEqual({ inline_keyboard: [[{ text: "\u2705 Allow", callback_data: "a:4" }, { text: "\u26D4 Deny", callback_data: "d:4" }]] });
   expect(await api.say("kb", undefined, [[{ text: "C", copy_text: { text: "x" }, style: "success" }]], EFFECT_PARTY)).toBe(79);
-  expect(sent[3].b).toEqual({ chat_id: OWNER, text: "kb", reply_markup: { inline_keyboard: [[{ text: "C", copy_text: { text: "x" } }]] } });
+  expect(sent[3].b).toEqual({ chat_id: OWNER, ...NP, text: "kb", reply_markup: { inline_keyboard: [[{ text: "C", copy_text: { text: "x" } }]] } });
   expect(await api.say("confirm?", "N")).toBe(79);
   expect(sent[5].b.reply_markup.inline_keyboard[0][0]).toEqual({ text: "\u2705 Confirm", callback_data: "c:N" });
   await api.edit(5, "e", [[{ text: "L", callback_data: "l:n:0", style: "success" }]]);
-  expect(sent[7]).toEqual({ m: "editMessageText", b: { chat_id: OWNER, message_id: 5, text: "e", reply_markup: { inline_keyboard: [[{ text: "L", callback_data: "l:n:0" }]] } } });
+  expect(sent[7]).toEqual({ m: "editMessageText", b: { chat_id: OWNER, ...NP, message_id: 5, text: "e", reply_markup: { inline_keyboard: [[{ text: "L", callback_data: "l:n:0" }]] } } });
   sent.length = 0;
   await expect(api.say("plain400")).rejects.toThrow("http 400"); // nothing cosmetic to strip: no retry
   f.mockRestore();
@@ -959,4 +964,214 @@ test("/ask forward: acked only once Telegram took it; a failed forward is audite
   err.mockRestore();
   expect(acked("m2")).toBeNull();
   expect(jdb.query("SELECT peer, detail FROM audit WHERE action='ask_forward_failed'").get()).toEqual({ peer: "on", detail: thread });
+});
+
+// ---- playbook views (Task 7) ----
+const pbdb = () => {
+  const { jdb, jc } = fresh();
+  const ins = (x: any = {}) => {
+    const id = Number(jdb.query(`INSERT INTO notes(author,project,kind,title,body,tags,visibility,created_at,updated_at,domain,slot,tier,parent,why_better)
+      VALUES('carol','carol','decision',?,'body','','all',?,?,?,?,?,?,?)`).run(x.title ?? "sessions", clock, clock, x.domain ?? "backend", x.slot === undefined ? "backend/auth" : x.slot,
+      x.tier ?? null, x.parent ?? null, x.why ?? null).lastInsertRowid);
+    jdb.run("UPDATE notes SET lineage=id WHERE id=?", [id]);
+    return id;
+  };
+  return { jdb, jc, ins };
+};
+
+test("/standards without a domain offers domain buttons; a tap lists standards with Show buttons", async () => {
+  const { jc, ins } = pbdb();
+  const std = ins({ tier: "standard" });
+  await handleMessage(jc, msg("/standards"));
+  const s = says()[0];
+  expect(s.kb.flat().map((b: any) => [b.text, b.style])).toEqual([["\u{1F4DA} backend (1)", "primary"]]);
+  await inChat(btn(s.kb, "\u{1F4DA} backend (1)"), s.mid, undefined, OWNER, jc);
+  const l = says()[1];
+  expect(l.text).toContain(`\u{1F7E2} #${std} backend/auth: sessions`);
+  await inChat(btn(l.kb, `\u{1F4D6} #${std}`), l.mid, undefined, OWNER, jc);
+  expect(says()[2].text).toStartWith(`#${std} v1 [decision] backend/auth \u00B7 standard`);
+});
+
+test("/candidates sends one card per candidate with Approve, Reject and View diff", async () => {
+  const { jc, ins } = pbdb();
+  const std = ins({ tier: "standard" });
+  const a = ins({ parent: std, why: "faster" }), b = ins({ parent: std, why: "smaller" });
+  await handleMessage(jc, msg("/candidates"));
+  expect(says().length).toBe(2); // the cards only, no extra plain reply
+  for (const [i, id] of [[0, b], [1, a]]) {
+    expect(says()[i].text).toStartWith(`\u{1F7E1} #${id} `);
+    expect(says()[i].kb.flat().map((x: any) => [x.text, x.style])).toEqual([["\u2705 Approve", "success"], ["\u26D4 Reject", "danger"], ["\u{1F50D} View diff", "primary"]]);
+  }
+});
+
+test("Approve tap promotes; the re-armed Approve then answers already the standard", async () => {
+  const { jdb, jc, ins } = pbdb();
+  const std = ins({ tier: "standard" });
+  const c = ins({ parent: std, why: "x" });
+  await handleMessage(jc, msg("/candidates"));
+  const card = says()[0];
+  await inChat(btn(card.kb, "\u2705 Approve"), card.mid, undefined, OWNER, jc);
+  expect(says()[1].text).toBe(`note ${c} is now the standard for backend/auth (replaces #${std})`);
+  expect(jdb.query("SELECT actor FROM audit WHERE action='promote_standard'").get()).toEqual({ actor: "owner-tg" });
+  await inChat(btn(lastEdit(card.mid).kb, "\u2705 Approve"), card.mid, undefined, OWNER, jc);
+  expect(says()[2].text).toBe(`note ${c} is already the standard for backend/auth`);
+});
+
+test("Approve on a stale card is refused after another approval", async () => {
+  const { jdb, jc, ins } = pbdb();
+  const std = ins({ tier: "standard" });
+  ins({ parent: std, why: "a" }); ins({ parent: std, why: "b" });
+  await handleMessage(jc, msg("/candidates"));
+  const [one, two] = says() as [any, any];
+  await inChat(btn(one.kb, "\u2705 Approve"), one.mid, undefined, OWNER, jc);
+  await inChat(btn(two.kb, "\u2705 Approve"), two.mid, undefined, OWNER, jc);
+  expect(says()[3].text).toContain("changed (now #");
+  expect((jdb.query("SELECT count(*) c FROM notes WHERE tier='standard'").get() as any).c).toBe(1);
+});
+
+test("Reject and View diff taps", async () => {
+  const { jdb, jc, ins } = pbdb();
+  const std = ins({ tier: "standard" });
+  const c = ins({ parent: std, why: "x" });
+  await handleMessage(jc, msg("/candidates"));
+  const card = says()[0];
+  await inChat(btn(card.kb, "\u{1F50D} View diff"), card.mid, undefined, OWNER, jc);
+  expect(says()[1].text).toStartWith(`diff #${std} \u2192 #${c}`);
+  await inChat(btn(lastEdit(card.mid).kb, "\u26D4 Reject"), card.mid, undefined, OWNER, jc);
+  expect(says()[2].text).toBe(`rejected note ${c}`);
+  expect((jdb.query("SELECT rejected_at FROM notes WHERE id=?").get(c) as any).rejected_at).toBe(clock);
+});
+
+test("Deprecate from show asks for a red Confirm", async () => {
+  const { jdb, jc, ins } = pbdb();
+  const std = ins({ tier: "standard" });
+  await handleMessage(jc, msg(`/show ${std}`));
+  const s = says()[0];
+  await inChat(btn(s.kb, "\u{1F5D1}\uFE0F Deprecate"), s.mid, undefined, OWNER, jc);
+  const c = says()[1];
+  expect(c.nonce).toMatch(/^[A-Za-z0-9_-]{22}$/);
+  expect((jdb.query("SELECT tier FROM notes WHERE id=?").get(std) as any).tier).toBe("standard");
+  await tap(`c:${c.nonce}`, c.mid, OWNER, jc);
+  expect(lastEdit(c.mid).text).toBe(`deprecated note ${std}; slot backend/auth has no standard until you approve one`);
+  expect((jdb.query("SELECT tier FROM notes WHERE id=?").get(std) as any).tier).toBe("deprecated");
+});
+
+test("card taps from a non-owner are rejected", async () => {
+  const { jdb, jc, ins } = pbdb();
+  const std = ins({ tier: "standard" });
+  ins({ parent: std, why: "x" });
+  await handleMessage(jc, msg("/candidates"));
+  const card = says()[0];
+  await inChat(btn(card.kb, "\u2705 Approve"), card.mid, undefined, 7, jc);
+  await inChat(btn(card.kb, "\u2705 Approve"), card.mid, { id: -100, type: "group" }, OWNER, jc);
+  expect(answers()).toEqual(["not allowed", "not allowed"]);
+  expect((jdb.query("SELECT count(*) c FROM notes WHERE tier='standard'").get() as any).c).toBe(1);
+  expect((jdb.query("SELECT tier FROM notes WHERE id=?").get(std) as any).tier).toBe("standard");
+});
+
+test("bare /promote, /slot and /slot_rename take two-word answers", async () => {
+  const { jdb, jc, ins } = pbdb();
+  const n = ins({ slot: null });
+  await handleMessage(jc, msg("/promote"));
+  await handleMessage(jc, msg(`${n} Backend/Session`));
+  expect(says()[1].text).toBe(`note ${n} is now the standard for backend/session`);
+  const m = ins({ slot: null });
+  await handleMessage(jc, msg("/slot"));
+  await handleMessage(jc, msg(`${m} backend/other`));
+  expect(says()[3].text).toBe(`note ${m} slot: backend/other`);
+  await handleMessage(jc, msg("/slot_rename"));
+  await handleMessage(jc, msg("backend/other backend/renamed"));
+  expect(says()[5].text).toBe("slot backend/other renamed to backend/renamed (1 records)");
+  expect((jdb.query("SELECT slot FROM notes WHERE id=?").get(m) as any).slot).toBe("backend/renamed");
+});
+
+test("a reply over 4000 characters is split on line boundaries; buttons ride on the last part", async () => {
+  const { jc, ins } = pbdb();
+  for (let i = 0; i < 120; i++) ins({ tier: "standard", domain: "data", slot: `data/s${String(i).padStart(3, "0")}`, title: "t".repeat(60) + i });
+  await handleMessage(jc, msg("/standards data"));
+  const parts = says();
+  expect(parts.length).toBeGreaterThan(1);
+  for (const p of parts) expect(p.text.length).toBeLessThanOrEqual(4000);
+  expect(parts.slice(0, -1).every((p: any) => p.kb === undefined)).toBe(true);
+  expect(parts.at(-1).kb.flat().length).toBe(8);
+  expect(parts.map((p: any) => p.text).join("\n").split("\n").filter((l: string) => l.startsWith("\u{1F7E2}")).length).toBe(120);
+});
+
+test("maybeDigest initialises, waits a week, sends once, and retries after a Telegram failure", async () => {
+  const { jdb, jc, ins } = pbdb();
+  const c = { ...jc, now: () => clock };
+  await maybeDigest(c);
+  expect(says()).toEqual([]);
+  const start = Number(kvGet(jdb, "digest_last"));
+  expect(start).toBe(clock);
+  clock += 1;
+  ins({ title: "fresh one" }); // a new candidate, created after digest_last
+  await maybeDigest(c);
+  clock += DIGEST_EVERY_MS - 2;
+  await maybeDigest(c);
+  expect(says()).toEqual([]);
+  clock += 1;
+  const failing = { ...c, tg: { ...tg, say: async () => { throw new Error("telegram down"); } } };
+  await expect(maybeDigest(failing)).rejects.toThrow("telegram down");
+  // the unsent parts are kept and sent first at the next check; the digest is not recomputed (no repeats)
+  expect(JSON.parse(kvGet(jdb, "digest_pending")!)).toHaveLength(1);
+  expect(Number(kvGet(jdb, "digest_last"))).toBe(clock);
+  await maybeDigest(c);
+  expect(says().length).toBe(1);
+  expect(says()[0].text).toStartWith("\u{1F4C8} crosstalk weekly digest");
+  expect(says()[0].text).toContain("fresh one");
+  expect(JSON.parse(kvGet(jdb, "digest_pending")!)).toEqual([]);
+  expect(Number(kvGet(jdb, "digest_last"))).toBe(clock);
+  await maybeDigest(c);
+  expect(says().length).toBe(1);
+  clock += DIGEST_EVERY_MS; // nothing new: advances silently
+  await maybeDigest(c);
+  expect(says().length).toBe(1);
+  expect(Number(kvGet(jdb, "digest_last"))).toBe(clock);
+});
+
+test("a batch card's Show button reads the record once, keeps the card's keyboard, and is owner-only and message-bound", async () => {
+  const { arm } = await import("../src/approvals");
+  const { jdb, jc } = fresh();
+  enroll(jdb, newInvite(jdb, clock), "stg", clock);
+  jdb.run("INSERT INTO staged(peer,id,records,created_at,expires_at) VALUES('stg','B9',?,?,?)",
+    [JSON.stringify({ records: [{ kind: "learning", title: "full title", body: "whole body", tags: [] }], listing: "x" }), clock, clock + 1_800_000]);
+  const a = arm(jc, "card", [[{ text: "\u{1F50D} 1", act: "staged stg B9 1" }]], 1_800_000, true);
+  a.save!(777);
+  const data = a.kb![0]![0]!.callback_data as string;
+  await inChat(data, 777, undefined, 7, jc);
+  await inChat(data, 778, undefined, OWNER, jc);
+  expect(answers()).toEqual(["not allowed", "stale button"]);
+  await inChat(data, 777, undefined, OWNER, jc);
+  await inChat(data, 777, undefined, OWNER, jc); // single use per button: a second tap sends nothing
+  expect(says().map((s: any) => s.text.split("\n")[0])).toEqual(["\u{1F50D} stg, batch B9, record 1 of 1"]);
+  expect(answers().at(-1)).toBe("already shown above");
+  expect(calls.filter((c) => c.m === "edit")).toEqual([]); // Allow/Deny stay on the card
+});
+
+test("splitReply cuts an over-long line on code points with │ continuations", async () => {
+  const { splitReply } = await import("../src/telegram");
+  const line = "\u{1F600}".repeat(3000); // 6000 UTF-16 units
+  const parts = splitReply(line);
+  expect(parts.length).toBe(2);
+  for (const p of parts) {
+    expect(p.length).toBeLessThanOrEqual(4000);
+    expect(/[\uD800-\uDBFF]$|^[\uDC00-\uDFFF]/.test(p)).toBe(false); // no lone surrogate at a cut
+  }
+  expect(parts[1]).toStartWith("\u2502 ");
+  expect(parts.join("").replace("\u2502 ", "")).toBe(line);
+});
+
+test("a multi-part digest that fails half way never repeats the parts already sent", async () => {
+  const { jdb, jc } = pbdb();
+  const c = { ...jc, now: () => clock };
+  jdb.run("INSERT INTO kv(key,value) VALUES('digest_last', ?)", [String(clock)]);
+  jdb.run("INSERT INTO kv(key,value) VALUES('digest_pending', ?)", [JSON.stringify(["part one", "part two", "part three"])]);
+  let n = 0;
+  const flaky = { ...c, tg: { ...tg, say: async (text: string) => { if (++n === 2) throw new Error("down"); return tg.say(text); } } };
+  await expect(maybeDigest(flaky)).rejects.toThrow("down");
+  expect(JSON.parse(kvGet(jdb, "digest_pending")!)).toEqual(["part two", "part three"]);
+  await maybeDigest(c); // within the week: only the pending parts go out
+  expect(says().map((x: any) => x.text)).toEqual(["part one", "part two", "part three"]);
+  expect(JSON.parse(kvGet(jdb, "digest_pending")!)).toEqual([]);
 });

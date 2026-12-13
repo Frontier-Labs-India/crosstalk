@@ -97,3 +97,21 @@ test("admin invite <name> prints the bare code on stdout and the installer line 
   const q = Bun.spawnSync([process.execPath, join(import.meta.dir, "../src/admin.ts"), "invite", "pub2"], { env: { ...process.env, HUB_DB: path, HUB_PUBLIC_URL: "" } });
   expect(q.stderr.toString()).toContain("curl -fsSL https://hub.authcha.cloud/install.sh | bash -s -- ");
 });
+
+test("admin promote, deprecate and standards work headless", () => {
+  const db = openDb(path);
+  const ins = db.query(`INSERT INTO notes(author,project,kind,title,body,tags,visibility,domain,slot,created_at,updated_at)
+    VALUES('pam','pam','decision','sessions','b','','all','backend',?,1,1) RETURNING id`);
+  const old = (ins.get("backend/auth") as any).id, next = (ins.get(null) as any).id;
+  expect(run("promote", String(old))).toEqual({ out: `note ${old} is now the standard for backend/auth`, code: 0 });
+  expect(run("promote", String(next), "backend/auth", "none").code).toBe(1); // the expected standard changed
+  expect(run("promote", String(next), "backend/auth", String(old))).toEqual({ out: `note ${next} is now the standard for backend/auth (replaces #${old})`, code: 0 });
+  expect(run("standards", "backend").out).toContain(`#${next} backend/auth: sessions`);
+  expect(run("standards").out).toContain("backend (1)");
+  expect(run("deprecate", String(next))).toEqual({ out: `deprecated note ${next}; slot backend/auth has no standard until you approve one`, code: 0 }); // no confirm step
+  expect(db.query("SELECT tier FROM notes WHERE id=?").get(next)).toEqual({ tier: "deprecated" });
+  expect(run("slot-rename", "backend/auth", "backend/session").code).toBe(0);
+  expect(run("digest").code).toBe(0);
+  const actions = db.query("SELECT action, actor FROM audit WHERE action IN ('promote_standard','deprecate','slot_rename')").all();
+  expect(actions).toEqual([{ action: "promote_standard", actor: "owner-cli" }, { action: "promote_standard", actor: "owner-cli" }, { action: "deprecate", actor: "owner-cli" }, { action: "slot_rename", actor: "owner-cli" }]);
+});

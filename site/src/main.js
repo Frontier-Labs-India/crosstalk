@@ -1,11 +1,4 @@
 (() => {
-  for (const b of document.querySelectorAll("[data-copy]")) b.addEventListener("click", async () => {
-    const el = document.getElementById(b.dataset.copy);
-    try { await navigator.clipboard.writeText(el.textContent); b.textContent = "Copied"; b.classList.add("done"); }
-    catch { getSelection().selectAllChildren(el); b.textContent = "Press Ctrl+C"; }
-    setTimeout(() => { b.textContent = "Copy"; b.classList.remove("done"); }, 2000);
-  });
-
   // Scenes are authored in their final frame. Only when motion is allowed (the <head> script set .motion) are they
   // armed (steps hidden) and played once on scroll into view; the button skips to the end or replays.
   if (!document.documentElement.classList.contains("motion") || !("IntersectionObserver" in window)) return;

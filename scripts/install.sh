@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # crosstalk one-line installer:
 #   curl -fsSL https://hub.authcha.cloud/install.sh | bash -s -- <invite-code> <peer-name>
+#   curl -fsSL https://hub.authcha.cloud/install.sh | CROSS_JOIN_CODE=<invite-code> bash -s -- <peer-name>   (the code stays off every command line)
 #   curl -fsSL https://hub.authcha.cloud/install.sh | bash      (no code: local mode, see crossctl local)
 # Safe to re-run. Never prints the peer token.
-# `install.sh --refresh` (run by `crossctl update`, with CROSS_SHA256 from version.json) only replaces the bundle and
-# re-registers the plugin: no bun install, no join, no rc edits. Its origin is the one pinned in
+# `install.sh --refresh` (run by `crossctl update`, with CROSS_SHA256 and CROSS_VERSION from version.json) only replaces
+# the bundle and re-registers the plugin: no bun install, no join, no rc edits. Its origin is the one pinned in
 # ~/.local/share/claude-cross/update.json at install time (R28); CROSS_BASE is ignored there.
+# Every download is checked against the release signature (dl/version.json.sig, docs/RELEASING.md) before it is unpacked.
 set -euo pipefail
 
 # Everything runs inside main, called on the last line: under `curl | bash` the script arrives on stdin,
@@ -15,10 +17,14 @@ BASE="${CROSS_BASE:-https://hub.authcha.cloud}"      # where install.sh and the 
 HUB="${CROSS_HUB_URL:-https://hub.authcha.cloud}"    # hub that enrols this peer
 DEST="$HOME/.local/share/claude-cross"
 RC_LINE='source ~/.local/share/claude-cross/scripts/claudex.sh'
+# The release verifier (plugin/src/release.ts), the release keys and the version of a fresh install: build-dist.sh writes
+# them into the installer it serves. --refresh uses the ones of the bundle it is part of instead.
+RELEASE_TS="" RELEASE_KEYS="" RELEASE_VERSION=""
 
 say() { printf 'crosstalk: %s\n' "$*"; }
 die() { printf 'crosstalk: %s\n' "$*" >&2; exit 1; }
 
+ver() { [ -f "$1/plugin/.claude-plugin/plugin.json" ] || return 0; sed -n 's/.*"version" *: *"\([0-9][0-9.]*\)".*/\1/p' "$1/plugin/.claude-plugin/plugin.json" 2>/dev/null | head -n 1; }
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 
 # R28: updates come only from the origin pinned at install time, never from a project's peer config or the environment.
@@ -133,9 +139,38 @@ refresh() {
     want="$(cut -d' ' -f1 "$TMP/sum")"
   fi
   [ "$(sha256 "$TMP/claude-cross.tar.gz")" = "$want" ] || die "checksum mismatch for claude-cross.tar.gz; not installing"
+  # The release signature, checked against the keys the current install pins; if it pins none (an install from before
+  # signed releases, or none at all), the keys of this installer, trusted only as far as the installer itself is. The
+  # verifier runs from $TMP, never the project dir (bunfig.toml, .env). Missing, bad or replayed: plugin/src/release.ts.
+  local vts vkeys out floor
+  if [ -n "$RELEASE_TS" ]; then
+    printf '%s\n' "$RELEASE_TS" > "$TMP/release.ts"; printf '%s\n' "$RELEASE_KEYS" > "$TMP/release-keys.json"
+    vts="$TMP/release.ts" vkeys="$TMP/release-keys.json"
+  elif [ -n "${SELF:-}" ] && [ -f "$SELF/plugin/src/release.ts" ]; then
+    vts="$SELF/plugin/src/release.ts" vkeys="$SELF/plugin/release-keys.json"
+  else
+    die "this installer carries no release verifier (build it with scripts/build-dist.sh); not installing"
+  fi
+  if grep -q '"id"' "$DEST/plugin/release-keys.json" 2>/dev/null; then vkeys="$DEST/plugin/release-keys.json"; fi
+  # rollback floor: the installed version, or for a fresh install the installer's own
+  floor="$(ver "$DEST")"; [ -n "$floor" ] || floor="$RELEASE_VERSION"
+  curl -fsSL --proto-redir =https --connect-timeout 3 --max-time 30 "$dl/version.json.sig" -o "$TMP/sig" </dev/null 2>/dev/null || rm -f "$TMP/sig"
+  local va=(verify --keys "$vkeys" --tarball "$TMP/claude-cross.tar.gz" --sha256 "$want")
+  [ ! -f "$TMP/sig" ] || va+=(--sig "$TMP/sig")
+  [ -z "$floor" ] || va+=(--installed "$floor")
+  [ -z "${CROSS_VERSION:-}" ] || va+=(--version "$CROSS_VERSION")
+  [ "${CROSS_ALLOW_DOWNGRADE:-}" != 1 ] || va+=(--allow-downgrade)
+  out="$(builtin cd "$TMP" && bun --no-env-file "$vts" "${va[@]}" </dev/null)" || exit 1
   mkdir "$TMP/x"
   tar xzf "$TMP/claude-cross.tar.gz" -C "$TMP/x" || die "cannot unpack claude-cross.tar.gz; not installing"
   [ -f "$TMP/x/plugin/.claude-plugin/plugin.json" ] || die "bundle has no plugin/.claude-plugin/plugin.json; not installing"
+  case "$out" in
+    "") ;; # no key pinned anywhere: the sha256 alone, as before signed releases
+    "signature verified: "*) # the bundle must carry the chain of trust on (pins the key trust goes to, keeps revocations)
+      (builtin cd "$TMP" && bun --no-env-file "$vts" check-bundle --keys "$vkeys" --sig "$TMP/sig" --bundle "$TMP/x" </dev/null) || exit 1
+      say "$out" ;;
+    *) die "unexpected answer from the release verifier; not installing" ;;
+  esac
   printf '{"base":"%s"}\n' "$BASE" > "$TMP/x/update.json"
   : > "$TMP/x/.refresh-pending"
   if [ -e "$DEST" ]; then mv "$DEST" "$TMP/old"; fi
@@ -160,6 +195,8 @@ refresh() {
 if [ "${1:-}" = --refresh ]; then
   command -v claude >/dev/null 2>&1 || die "'claude' (Claude Code) is not on PATH"
   command -v curl >/dev/null 2>&1 || die "'curl' is required"
+  command -v bun >/dev/null 2>&1 || die "'bun' is required"
+  SELF="$(builtin cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." >/dev/null && pwd)" # the bundle this script is part of
   BASE="$(sed -n 's/.*"base" *: *"\([^"]*\)".*/\1/p' "$DEST/update.json" 2>/dev/null || true)"
   [ -n "$BASE" ] || die "no update origin in $DEST/update.json; re-run the installer"
   check_base "$BASE"
@@ -181,6 +218,8 @@ step() { N=$((N + 1)); if [ "$FANCY" = 1 ]; then printf '%s[%d/4] %s%s\n' "$B" "
 ok() { if [ "$FANCY" = 1 ]; then printf '  %s\xe2\x9c\x93%s %s\n' "$G" "$Z" "$1"; else say "$1"; fi; }
 # Runs "$@" behind a spinner on a terminal, its output kept in a log that is shown only if it fails; elsewhere it just
 # runs "$@". The subshell gets its own EXIT trap (refresh's lock cleanup), so ours is never replaced.
+# A bundle whose crossctl predates CROSS_JOIN_CODE (0.4.x, a mixed deploy) needs the code as an argument as well.
+code_arg() { grep -q CROSS_JOIN_CODE "$DEST/plugin/bin/crossctl.ts" 2>/dev/null || printf '%s' "$CODE"; }
 spin() {
   local msg="$1"; shift
   if [ "$FANCY" != 1 ]; then "$@"; return; fi
@@ -193,17 +232,25 @@ spin() {
   while kill -0 "$p" 2>/dev/null; do printf '\r  %s %s' "${f[i++ % 10]}" "$msg"; sleep 0.1; done
   trap - INT
   wait "$p" || rc=$?
-  if [ "$rc" = 0 ]; then printf '\r  %s\xe2\x9c\x93%s %s\n' "$G" "$Z" "$msg"
+  if [ "$rc" = 0 ]; then printf '\r  %s\xe2\x9c\x93%s %s\n' "$G" "$Z" "$msg"; grep 'signature verified: ' "$log" || true
   else printf '\r  %s\xe2\x9c\x97%s %s\n' "$R" "$Z" "$msg"; sed 's/^/    /' "$log" >&2; fi
   rm -f "$log"
   return "$rc"
 }
 
 USAGE="usage: curl -fsSL $BASE/install.sh | bash -s -- <invite-code> <machine-name>   (get the line from your hub: /invite in its Telegram bot, or crossctl-admin invite <name>)
+       curl -fsSL $BASE/install.sh | CROSS_JOIN_CODE=<invite-code> bash -s -- <machine-name>   (the same, with the code off the command line)
        curl -fsSL $BASE/install.sh | bash   (no code: local mode, sessions on this machine only)"
 NAME_OK='^[a-z0-9][a-z0-9._@-]{0,62}$'
-[ $# -le 2 ] || die "$USAGE"
-CODE="${1:-}" PEER="${2:-}" LOCAL=0
+# The code may come in CROSS_JOIN_CODE instead of the first argument, which keeps it off this script's own command line.
+if [ -n "${CROSS_JOIN_CODE:-}" ]; then
+  [ $# -le 1 ] || die "$USAGE"
+  CODE="$CROSS_JOIN_CODE" PEER="${1:-}" LOCAL=0
+else
+  [ $# -le 2 ] || die "$USAGE"
+  CODE="${1:-}" PEER="${2:-}" LOCAL=0
+fi
+unset CROSS_JOIN_CODE # passed to crossctl join explicitly, never inherited by anything else
 if [ -z "$CODE" ]; then
   LOCAL=1 # no invite code: local mode (crossctl local), a hub on 127.0.0.1 for this machine's sessions
 elif [ -z "$PEER" ]; then
@@ -252,7 +299,7 @@ elif [ -f "$HOME/.claude/channels/cross/$PEER.env" ]; then
   # Run from an empty directory: join writes .claude/cross.json in its cwd, and the project's (with its tags) must stay.
   # crossctl's messages never contain the token.
   JD="$(mktemp -d)"
-  if why="$(cd "$JD" && bun "$DEST/plugin/bin/crossctl.ts" join "$CODE" --name "$PEER" --hub "$HUB" --force </dev/null 2>&1 >/dev/null)"; then
+  if why="$(cd "$JD" && CROSS_JOIN_CODE="$CODE" bun "$DEST/plugin/bin/crossctl.ts" join $(code_arg) --name "$PEER" --hub "$HUB" --force </dev/null 2>&1 >/dev/null)"; then
     ok "already joined as $PEER; the code was a rotation code: new token saved to ~/.claude/channels/cross/$PEER.env"
   else
     say "already joined as $PEER (credentials in ~/.claude/channels/cross/$PEER.env); code not accepted (${why#crossctl: }), keeping the existing credentials"
@@ -264,9 +311,9 @@ else
   step "Joining the hub as $PEER"
   HINT="could not join (see the line above); if the code was refused or expired, get a fresh line with /invite in the hub's Telegram bot (codes are single use, 10 minutes)"
   if [ "$FANCY" = 1 ]; then
-    spin "Exchanging the invite code for a token" bun "$DEST/plugin/bin/crossctl.ts" join "$CODE" --name "$PEER" --hub "$HUB" || die "$HINT"
+    CROSS_JOIN_CODE="$CODE" spin "Exchanging the invite code for a token" bun "$DEST/plugin/bin/crossctl.ts" join $(code_arg) --name "$PEER" --hub "$HUB" || die "$HINT"
   else
-    bun "$DEST/plugin/bin/crossctl.ts" join "$CODE" --name "$PEER" --hub "$HUB" </dev/null || die "$HINT"
+    CROSS_JOIN_CODE="$CODE" bun "$DEST/plugin/bin/crossctl.ts" join $(code_arg) --name "$PEER" --hub "$HUB" </dev/null || die "$HINT"
   fi
 fi
 

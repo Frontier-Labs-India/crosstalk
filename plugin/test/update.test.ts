@@ -40,7 +40,7 @@ test("update origin: a bare https origin serves dl/ (the hub); one with a path i
 test("own version comes from plugin.json", () => {
   const pj = JSON.parse(readFileSync(join(import.meta.dir, "..", ".claude-plugin", "plugin.json"), "utf8"));
   expect(OWN_VERSION).toBe(pj.version);
-  expect(OWN_VERSION).toBe("0.4.3");
+  expect(OWN_VERSION).toBe("0.5.0");
 });
 
 test("fetchLatest reads dl/version.json from the pinned origin (update.json); null when absent, bad data or failure", async () => {
@@ -117,7 +117,8 @@ test("plugin emits one update notice from hub after gating when a newer version 
   const ch = createChannel(t.cfg("alice"), { settleMs: 0, latest: async () => (calls++, "9.0.0") });
   const client = new Client({ name: "t", version: "0" });
   const notes: any[] = [];
-  client.fallbackNotificationHandler = async ({ method, params }) => void notes.push({ method, params });
+  let listChanged = 0;
+  client.fallbackNotificationHandler = async ({ method, params }) => void (method === "notifications/tools/list_changed" ? listChanged++ : notes.push({ method, params }));
   const [ct, st] = InMemoryTransport.createLinkedPair();
   await ch.server.connect(st);
   await client.connect(ct);
@@ -143,7 +144,7 @@ test("plugin stays quiet when the hub's version is not newer or unknown", async 
     const ch = createChannel(t.cfg("alice"), { settleMs: 0, latest: async () => v });
     const client = new Client({ name: "t", version: "0" });
     const notes: any[] = [];
-    client.fallbackNotificationHandler = async (n) => void notes.push(n);
+    client.fallbackNotificationHandler = async (n) => void (n.method !== "notifications/tools/list_changed" && notes.push(n));
     const [ct, st] = InMemoryTransport.createLinkedPair();
     await ch.server.connect(st);
     await client.connect(ct);

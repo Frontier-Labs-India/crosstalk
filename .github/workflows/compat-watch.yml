@@ -1,0 +1,51 @@
+# Docs-drift watcher (design A.2): weekly, fetch the Claude Code channels reference and changelog, compare the relevant
+# parts with docs/compat/baseline.json (hashes and short facts only) and open one issue per changed page (deduplicated by the content hash in its
+# title). A human reads the diff and accepts the new baseline in a reviewed commit; nothing here pushes or merges code.
+# Secrets-free: the public pages need no credentials and issues are opened with the job's own GITHUB_TOKEN, limited to
+# issues: write. Page text only ever reaches gh through files (--body-file), never through a ${{ }} expression.
+name: compat-watch
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+permissions:
+  issues: write
+  contents: read
+concurrency:
+  group: compat-watch
+  cancel-in-progress: false
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      # The previous full copies of the pages (never committed: third-party text), to diff against. A fresh key per run
+      # saves the latest; restore-keys picks the newest earlier one. With no cache the run just records.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/compat-watch
+          key: compat-watch-${{ github.run_id }}
+          restore-keys: compat-watch-
+      - name: Compare the docs with the baseline
+        run: bun scripts/compat-watch.mjs --cache "$HOME/.cache/compat-watch" --out "$RUNNER_TEMP/compat"
+      - name: Open an issue per changed page (once per hash)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          jq -c '.[]' "$RUNNER_TEMP/compat/changes.json" | while read -r c; do
+            title="$(jq -r .title <<<"$c")" hash="$(jq -r .hash <<<"$c")" body="$(jq -r .bodyFile <<<"$c")"
+            [[ "$hash" =~ ^[0-9a-f]{12}$ ]] || { echo "bad hash"; exit 1; }
+            if [ "$(gh issue list --state all --search "$hash in:title" --json number --jq length)" = 0 ]; then
+              gh issue create --title "$title" --body-file "$body"
+            else
+              echo "already reported: $title"
+            fi
+          done

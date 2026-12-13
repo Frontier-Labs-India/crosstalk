@@ -1,0 +1,17 @@
+{
+  "name": "create-crosstalk-plugin",
+  "version": "0.1.0",
+  "description": "Set up crosstalk, the Claude Code plugin that lets sessions on different machines message each other: checks for Claude Code and Bun, shows the official installer, then runs it.",
+  "type": "module",
+  "bin": { "create-crosstalk-plugin": "bin.js" },
+  "exports": "./index.js",
+  "files": ["bin.js", "index.js", "README.md", "LICENSE"],
+  "engines": { "node": ">=18" },
+  "license": "Apache-2.0",
+  "author": "Frontier Labs",
+  "homepage": "https://crosstalk.frontier-labs.in",
+  "repository": { "type": "git", "url": "git+https://github.com/Frontier-Labs-India/crosstalk.git", "directory": "packages/create-crosstalk-plugin" },
+  "bugs": { "url": "https://github.com/Frontier-Labs-India/crosstalk/issues" },
+  "keywords": ["claude-code", "claude", "plugin", "crosstalk", "mcp", "installer"],
+  "publishConfig": { "access": "public" }
+}

@@ -10,3 +10,15 @@ export const safeMeta = (s: string): string => s.replace(/[^A-Za-z0-9_.@:-]/g, "
 // characters are removed and repeated spaces collapsed, so a title can never start a fake line.
 export const flatTitle = (s: string): string =>
   escapeBody(s.replace(/[\t\n\r\u2028\u2029]+/g, " ").replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, "").replace(/ {2,}/g, " "));
+
+/** Every string and every object key through escapeBody, at any depth (structured records from other projects). */
+export const escapeDeep = (x: unknown): unknown => {
+  if (typeof x === "string") return escapeBody(x);
+  if (Array.isArray(x)) return x.map(escapeDeep);
+  if (typeof x === "object" && x !== null) return Object.fromEntries(Object.entries(x).map(([k, v]) => [escapeBody(k), escapeDeep(v)]));
+  return x;
+};
+
+// A pushed channel message is also shown to the user as is, so entities would show raw (&lt;). Instead "<" becomes
+// "‹" (U+2039): it still cannot open or close a tag (R17), and nothing needs decoding, so "&" stays as typed.
+export const channelText = (s: string): string => s.replace(INVIS, "").replace(/</g, "\u2039");

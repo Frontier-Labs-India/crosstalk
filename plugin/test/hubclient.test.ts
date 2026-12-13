@@ -123,3 +123,17 @@ test("4008 (too many connections from this address) backs off to the maximum ins
   expect(logged()).toContain("retrying in 30s");
   capped.stop();
 });
+
+test("hello is never surfaced as a message and reaches onHello", async () => {
+  const { hub, cfg } = testHub();
+  const caps: string[][] = [];
+  const a = client(cfg("alice"), { onHello: (c: string[]) => void caps.push(c) });
+  await until(() => !!hub.conns.get("alice"));
+  hub.conns.send("alice", { v: 1, t: "hello", caps: ["playbook"] } as any);
+  hub.conns.send("alice", { v: 1, t: "msg", id: "m1", from: "bob", thread: "t", turn: 1, body: "hi", created_at: 1 });
+  await until(() => a.msgs.length > 0);
+  await Bun.sleep(50);
+  expect(a.msgs.map((m) => m.id)).toEqual(["m1"]);
+  expect(caps).toEqual([["playbook"], ["playbook"]]); // the hub's own hello on connect, then the one sent here
+  hub.stop();
+});

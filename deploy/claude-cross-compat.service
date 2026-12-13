@@ -1,0 +1,47 @@
+[Unit]
+Description=claude-cross compat run: scripts/e2e.sh against the installed Claude Code
+Documentation=file:/opt/claude-cross/docs/compat/README.md
+After=network-online.target
+Wants=network-online.target
+# Tells the owner (only on failure or a first pass: compat-run.sh decides). The notifier holds the bot token; this unit never does.
+OnFailure=claude-cross-compat-notify.service
+OnSuccess=claude-cross-compat-notify.service
+
+[Service]
+Type=oneshot
+# Not DynamicUser: e2e drives real claude sessions, which need a claude.ai login, the crosstalk plugin installed in that
+# account and a HOME to keep them. A dedicated login user holds only that (no hub secrets, no root login); see the README.
+User=claude-compat
+Group=claude-compat
+WorkingDirectory=/home/claude-compat
+Environment=PATH=/home/claude-compat/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=COMPAT_REPO=/opt/claude-cross
+ExecCondition=/opt/claude-cross/scripts/compat-run.sh should-run
+ExecStart=/opt/claude-cross/scripts/compat-run.sh run
+TimeoutStartSec=45min
+# /var/lib/claude-cross-compat, owned by claude-compat; 0755 so the notifier (another uid) can read notify
+StateDirectory=claude-cross-compat
+StateDirectoryMode=0755
+UMask=0022
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindPaths=/home/claude-compat
+PrivateTmp=yes
+PrivateDevices=yes
+# other users' processes (root, the hub, docker) stay invisible, argv included
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# also stops Claude Code's own bubblewrap sandbox; drop this line if the compat account ever enables it
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native

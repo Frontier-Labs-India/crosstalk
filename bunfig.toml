@@ -1,2 +1,3 @@
 [test]
 pathIgnorePatterns = ["spike/**", "**/node_modules/**"]
+preload = ["./scripts/test-tmp.ts"]

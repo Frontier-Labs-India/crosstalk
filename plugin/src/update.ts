@@ -8,13 +8,7 @@ const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
 /** This plugin's version, from plugin.json (the single source). */
 export const OWN_VERSION: string = JSON.parse(readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8")).version;
 
-/** a > b, both strict x.y.z; anything malformed is never newer. */
-export function newer(a: string, b: string): boolean {
-  const x = SEMVER.exec(a), y = SEMVER.exec(b);
-  if (!x || !y) return false;
-  for (let i = 1; i <= 3; i++) if (Number(x[i]) !== Number(y[i])) return Number(x[i]) > Number(y[i]);
-  return false;
-}
+export { newer } from "./release"; // one comparison for update checks and the release verifier's rollback check
 
 /** Where an origin keeps version.json and the bundle: <origin>/dl for a bare origin (the hub's layout), the URL itself when
  * it has a path (a GitHub release's latest/download, whose assets are flat). install.sh's refresh() does the same. */
@@ -87,7 +81,7 @@ export function pinnedBase(file: string, env: Record<string, string | undefined>
 // and the rest pass only when set by the user's own environment. PATH and HOME are always kept (both are needed); the
 // crossctl() shell function runs bun with --no-env-file, and claudex's auto-update runs it from $HOME, so there no project
 // .env is loaded at all.
-const KEEP_ENV = /^(PATH|HOME|USER|LOGNAME|SHELL|TERM|LANG|LANGUAGE|LC_[A-Z]+|TZ|TMPDIR|XDG_[A-Z_]+|(HTTPS?|NO|ALL)_PROXY|(https?|no|all)_proxy|SSL_CERT_(FILE|DIR)|CURL_CA_BUNDLE|CLAUDE_CONFIG_DIR|CROSS_DEV|CROSS_CLAUDE_TIMEOUT)$/;
+const KEEP_ENV = /^(PATH|HOME|USER|LOGNAME|SHELL|TERM|LANG|LANGUAGE|LC_[A-Z]+|TZ|TMPDIR|XDG_[A-Z_]+|(HTTPS?|NO|ALL)_PROXY|(https?|no|all)_proxy|SSL_CERT_(FILE|DIR)|CURL_CA_BUNDLE|CLAUDE_CONFIG_DIR|CROSS_DEV|CROSS_CLAUDE_TIMEOUT|CROSS_RELEASE_KEY_FPR)$/;
 export function installerEnv(env: Record<string, string | undefined>, cwd: string): Record<string, string> {
   const fromDotenv = new Set<string>();
   let files: string[] = [];

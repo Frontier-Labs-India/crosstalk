@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import { openDb } from "../src/db";
-import { newInvite, enroll, authenticate, isLinked, link, unlink, revoke } from "../src/auth";
+import { newInvite, enroll, authenticate, isLinked, link, unlink, revoke, isActive } from "../src/auth";
 
 const setup = () => openDb(":memory:");
 
@@ -60,6 +60,18 @@ test("revoked peer fails authenticate", () => {
   const { token } = enroll(db, newInvite(db, 0), "a", 1) as { token: string };
   revoke(db, "a", 5);
   expect(authenticate(db, token)).toBeNull();
+});
+
+test("revoking a peer also kills its pending rotation codes (a code cannot lift a later revocation)", () => {
+  const db = setup();
+  enroll(db, newInvite(db, 0), "a", 1);
+  const code = newInvite(db, 2, "a", "rotate");
+  expect(revoke(db, "a", 5)).toBe(true);
+  expect(enroll(db, code, "a", 6)).toEqual({ error: "bad_code" });
+  expect(isActive(db, "a")).toBe(false);
+  const fresh = newInvite(db, 7, "a", "rotate"); // a new rotation after the revoke still restores it
+  expect(enroll(db, fresh, "a", 8)).toBeTruthy();
+  expect(isActive(db, "a")).toBe(true);
 });
 
 test("link is symmetric, unlink removes both", () => {

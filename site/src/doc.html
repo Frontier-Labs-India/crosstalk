@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+{{HEAD}}
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+{{TOP}}
+<div class="shell wrap{{TOC_CLASS}}">
+<nav class="side" id="docs-nav" aria-label="Documentation">
+{{SIDE}}
+</nav>
+<main id="main" class="doc">
+<nav class="crumbs" aria-label="Breadcrumb">{{CRUMBS}}</nav>
+<a class="menu-link" href="#docs-nav">All docs pages</a>
+<article>
+<h1>{{H1}}</h1>
+<p class="sum">{{SUMMARY}}</p>
+{{CONTENT}}
+</article>
+{{PAGER}}
+<p class="meta"><span>Updated <time datetime="{{UPDATED}}">{{UPDATED_TEXT}}</time> for crosstalk {{VERSION}}</span><a href="{{EDIT}}">Edit this page on GitHub</a></p>
+</main>
+{{TOC}}
+</div>
+{{FOOT}}
+<script>{{JS}}</script>
+</body>
+</html>

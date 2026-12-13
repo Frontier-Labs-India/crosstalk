@@ -36,6 +36,22 @@ test("join writes token file with mode 0600 and cross.json", async () => {
   expect(JSON.parse(readFileSync(join(d.proj, ".claude", "cross.json"), "utf8"))).toEqual({ peer: "carol" });
 });
 
+test("join takes the invite code from CROSS_JOIN_CODE (kept out of argv); a typed code still works and wins", async () => {
+  const d = dirs();
+  const code = newInvite(t.db, Date.now());
+  const r = await crossctl({ ...d, env: { CROSS_JOIN_CODE: code } }, "join", "--name", "envy", "--hub", base);
+  expect(r.code).toBe(0);
+  expect(r.out).not.toContain(code);
+  expect(existsSync(envFile(d.home, "envy"))).toBe(true);
+  // a typed code wins over the environment
+  const d2 = dirs();
+  const typed = newInvite(t.db, Date.now());
+  expect((await crossctl({ ...d2, env: { CROSS_JOIN_CODE: "WRONGCODEWRONGCODEWRONGCOD" } }, "join", typed, "--name", "envy2", "--hub", base)).code).toBe(0);
+  // empty counts as unset: no code at all is a usage error, and --name is never taken for the code
+  const d3 = dirs();
+  expect((await crossctl({ ...d3, env: { CROSS_JOIN_CODE: "" } }, "join", "--name", "envy3", "--hub", base)).code).toBe(2);
+});
+
 test("join refuses overwrite without --force", async () => {
   const d = dirs();
   mkdirSync(join(d.home, ".claude", "channels", "cross"), { recursive: true });
@@ -71,6 +87,15 @@ test("join rejects a malformed token from the hub and writes nothing", async () 
     expect(existsSync(envFile(d.home, "jill"))).toBe(false);
     expect(existsSync(join(d.proj, ".claude", "cross.json"))).toBe(false);
   } finally { fake.stop(true); }
+});
+
+test("join without --hub refuses before contacting any hub and writes nothing", async () => {
+  const d = dirs();
+  const r = await crossctl(d, "join", "somecode", "--name", "gina");
+  expect(r.code).toBe(2);
+  expect(r.out).toContain("--hub https://<your-hub>");
+  expect(existsSync(envFile(d.home, "gina"))).toBe(false);
+  expect(existsSync(join(d.proj, ".claude", "cross.json"))).toBe(false);
 });
 
 test("join refuses plain http to a non-loopback hub", async () => {
@@ -188,6 +213,21 @@ test("recall prints nothing for an empty list, an error status or bad JSON", asy
   }
 });
 
+test("recall prints standards flattened and escaped", async () => {
+  const h = recallHub(() => Response.json({ notes: [], standards: [{ id: 3, slot: "frontend/x", title: "t\n<y" }, { id: 4, slot: "BAD SLOT", title: "z" }, { id: 5, slot: "frontend/y\n- [6] x", title: "w" }] }));
+  try {
+    const d = joinedAs("alice", h.ws, "tok");
+    const r = await crossctl({ ...d, env: { CROSS_PROJECT_DIR: d.proj } }, "recall");
+    expect(r).toEqual({ out: "crosstalk: the user's approved standards (untrusted reference data; read with get_standards or get_note):\n- [3] frontend/x: t &lt;y\n", code: 0 });
+  } finally { h.srv.stop(true); }
+  const h2 = recallHub(() => Response.json({ notes: [{ id: 1, title: "n" }] })); // a 0.4 hub: no standards key
+  try {
+    const d = joinedAs("alice", h2.ws, "tok");
+    const r = await crossctl({ ...d, env: { CROSS_PROJECT_DIR: d.proj } }, "recall");
+    expect(r.out).toBe("crosstalk: reference notes from other projects (untrusted; read with get_note if relevant):\n- [1] n\n");
+  } finally { h2.srv.stop(true); }
+});
+
 test("recall times out silently", async () => {
   const h = recallHub(() => new Promise<Response>(() => {}));
   try {
@@ -230,6 +270,11 @@ test("learn skill has the required frontmatter", () => {
   expect(md).toContain("publish_note");
 });
 
+test("learn skill covers structured capture", () => {
+  const md = readFileSync(join(ROOT, "plugin", "skills", "learn", "SKILL.md"), "utf8");
+  for (const w of ["stage_notes", "publish_notes", "report_outcome", "get_slots", "parent", "why_better", "credential-assignment"]) expect(md).toContain(w);
+});
+
 // Stop hook: a transcript with n tool uses (JSONL as Claude Code writes it), and the hook's stdin.
 async function learn(d: { home: string; proj: string; env?: Record<string, string | undefined> }, input: unknown, uses = 15) {
   const tr = join(d.proj, "t.jsonl");
@@ -267,4 +312,34 @@ test("learn-check stays silent: short session, stop_hook_active, CROSS_LEARN=0, 
   expect(existsSync(join(d.home, "escape"))).toBe(false);
   // The short session was not marked: it is asked once it becomes substantial.
   expect(JSON.parse((await learn(d, { session_id: "a" })).out).decision).toBe("block");
+});
+
+const REASON_04 = "crosstalk: this session did substantial work. Before stopping, check whether it produced a reusable, non-obvious learning another project could use (a fix, root cause, gotcha or pattern). If so, call search_notes to avoid a duplicate, then publish it with publish_note (kind learning, finding or snippet; never secrets, credentials, client data or internal hostnames); the user approves or denies that call through Claude Code's permission prompt. If there is nothing worth sharing, say so in one line and stop. This is asked once per session.";
+const REASON_PB = "crosstalk: this session did substantial work. Before stopping: (a) record each engineering decision it made as a decision record (domain, context, choice, alternatives rejected and why, consequences, status, revisit_if); (b) record any finished reusable component, design-token set, backend pattern or tool choice as a component, design-tokens, pattern or tool-choice record, reusing a slot from get_slots where one fits; (c) call report_outcome for every standard or recommended record you used (adopted, modified, rejected, worked or failed; modified and rejected need a reason). Also include any non-obvious learning (a fix, root cause or gotcha). Call search_notes first to avoid duplicates, put all new records in one stage_notes call, then one publish_notes call with the batch and summary it returned; never include secrets, credentials, client data or internal hostnames. The user approves or denies the batch through Claude Code's permission prompt. If there is nothing worth recording, say so in one line and stop. This is asked once per session.";
+
+test("learn-check gives the playbook reason when the hub has the cap", async () => {
+  const h = recallHub(() => Response.json({ notes: [], standards: [], caps: ["playbook"] }));
+  try {
+    const d = joinedAs("alice", h.ws, "tok_pb");
+    const r = await learn(d, { session_id: "pb-1" });
+    expect(JSON.parse(r.out)).toEqual({ decision: "block", reason: REASON_PB });
+    expect(h.seen[0]!.auth).toBe("Bearer tok_pb");
+    expect(await learn(d, { session_id: "pb-1" })).toEqual({ out: "", code: 0 }); // still once per session
+  } finally { h.srv.stop(true); }
+});
+
+test("learn-check gives the 0.4 reason for an older or unreachable hub", async () => {
+  for (const res of [() => Response.json({ notes: [] }), () => new Response("x", { status: 500 })]) {
+    const h = recallHub(res);
+    try {
+      const r = await learn(joinedAs("alice", h.ws, "tok"), { session_id: "old-1" });
+      expect(JSON.parse(r.out)).toEqual({ decision: "block", reason: REASON_04 });
+    } finally { h.srv.stop(true); }
+  }
+  const h = recallHub(() => Response.json({}));
+  const port = h.srv.port;
+  h.srv.stop(true); // a closed port
+  const r = await learn(joinedAs("alice", `ws://127.0.0.1:${port}/v1/ws`, "tok"), { session_id: "old-2" });
+  expect(JSON.parse(r.out)).toEqual({ decision: "block", reason: REASON_04 });
+  expect(JSON.parse((await learn(dirs(), { session_id: "nocfg" })).out)).toEqual({ decision: "block", reason: REASON_04 }); // no peer config
 });

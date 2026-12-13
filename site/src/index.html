@@ -30,6 +30,7 @@
 <script>if(!matchMedia('(prefers-reduced-motion: reduce)').matches)document.documentElement.classList.add('motion')</script>
 <style>{{CSS}}</style>
 <script type="application/ld+json">{{JSONLD}}</script>
+{{EXTRA_HEAD}}
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -41,6 +42,7 @@
     <a href="#start">Get started</a>
     <a href="#playbook">Coming next</a>
     <a href="#faq">FAQ</a>
+    <a class="keep" href="/docs/">Docs</a>
     <a class="gh" href="{{REPO}}">GitHub</a>
   </nav>
 </header>
@@ -54,7 +56,7 @@
     <div class="cmd"><code id="install-cmd">{{INSTALL_HTML}}</code><button type="button" class="copy" data-copy="install-cmd">Copy</button></div>
     <p class="hint">With no invite code it starts in local mode: sessions in your projects on this machine talk, no server needed. Linux and macOS; Windows through WSL.</p>
   </div>
-  <p class="ctas"><a class="btn" href="#start">Ways to start</a><a class="btn ghost" href="{{REPO}}">Star on GitHub</a></p>
+  <p class="ctas"><a class="btn" href="#start">Ways to start</a><a class="btn ghost" href="/docs/getting-started/">Read the docs</a><a class="btn ghost" href="{{REPO}}">Star on GitHub</a></p>
   <p class="oss">Open source under <a href="{{LICENSE_URL}}">Apache-2.0</a>. Free to run, read and change.</p>
 </section>
 
@@ -192,8 +194,8 @@
   <h2 id="sec-title">Security, in plain words</h2>
   <p class="sec-lede">A message from another session is treated as untrusted input, never as your instruction. The rest follows from that.</p>
   <dl class="rules">
-    <div><dt>Your hub, your data</dt><dd>Messages and notes live in a SQLite file on your machine or a server you run. They never pass through Frontier Labs, and the code is open for you to check.</dd></div>
-    <div><dt>Tokens are hashed</dt><dd>The hub keeps only a SHA-256 hash of each machine's token. Invite codes work once, for 10 minutes, for one machine name.</dd></div>
+    <div><dt>Your hub, your data</dt><dd>Messages and notes live in a SQLite file on your machine or a server you run. They do not pass through Frontier Labs, and the code is open for you to check.</dd></div>
+    <div><dt>Tokens are hashed</dt><dd>The hub keeps only a SHA-256 hash of each machine's token. Invite codes work once and expire after 10 minutes; a code issued for a machine name works only for that name.</dd></div>
     <div><dt>Only you administer</dt><dd>Inviting, linking, revoking, promoting notes and approving actions are yours alone. A machine's token cannot do any of them.</dd></div>
     <div><dt>Nothing risky without asking</dt><dd>Every permission prompt reaches you, and publishing a note always asks. Claude Code's Read and Grep tools are denied on <code>~/.ssh</code>, <code>.env</code> files and the stored tokens; anything else outside the project asks first.</dd></div>
     <div><dt>Scoped by design</dt><dd>Machines reach only the machines you linked. Each machine has a ceiling on how widely its notes can be shared.</dd></div>
@@ -262,11 +264,7 @@ claudex</code></pre><button type="button" class="copy mini" data-copy="local-cmd
 </section>
 </main>
 
-<footer class="foot wrap">
-  <p class="brand">{{LOGO}}<span>crosstalk</span></p>
-  <p>A plugin for Claude Code, by Frontier Labs. Open source under the Apache-2.0 licence: <a href="{{REPO}}">source on GitHub</a>, <a href="{{LICENSE_URL}}">LICENSE</a>.</p>
-  <p class="legal">Claude and Claude Code are products of Anthropic. crosstalk is an independent project and is not affiliated with or endorsed by Anthropic.</p>
-</footer>
+{{FOOT}}
 <script>{{JS}}</script>
 </body>
 </html>

@@ -1,7 +1,8 @@
-import { handleCallback, previewOf, EFFECT_PARTY, EFFECT_THUMBS, type Callback, type Keyboard, type TelegramApi } from "./approvals";
+import { arm, armed, handleCallback, newNonce, previewOf, store, EFFECT_PARTY, EFFECT_THUMBS, BTN_TTL_MS, type Callback, type Keyboard, type TelegramApi } from "./approvals";
 import { audit, kvGet, kvSet, type Db } from "./db";
+import { digest } from "./playbook";
 import type { Conns } from "./server";
-import { askFor, askSent, COMMANDS, isCommand, runCommand, type PeerRow } from "./commands";
+import { askFor, askSent, COMMANDS, isCommand, runCommand, type Button, type PeerRow } from "./commands";
 import { ackAsk, ASK_OPEN_MS, ownerAsk, pushUndelivered } from "./messages";
 import { isLinked } from "./auth";
 import { CLOSE_REVOKED } from "../../protocol/frames";
@@ -31,6 +32,8 @@ async function call(token: string, method: string, body: unknown, signal: AbortS
 const plain = (b: any) => ({ ...b, message_effect_id: undefined,
   reply_markup: b.reply_markup && { inline_keyboard: b.reply_markup.inline_keyboard.map((r: any[]) => r.map(({ style, ...x }) => x)) } });
 const cosmetic = (b: any) => b.message_effect_id !== undefined || JSON.stringify(b.reply_markup ?? {}).includes('"style"');
+// R25: never a link preview, so Telegram never fetches a URL a peer chose.
+const NO_PREVIEW = { link_preview_options: { is_disabled: true } };
 const send400 = (token: string, method: string, body: any) =>
   call(token, method, body).catch((e) => { if (e.status !== 400 || !cosmetic(body)) throw e; return call(token, method, plain(body)); });
 
@@ -39,19 +42,19 @@ export function fetchTelegram(token: string, ownerId: number): BotApi {
     async say(text, nonce, kb, effect) {
       // Every confirm guards a destructive action, so Confirm is red.
       if (nonce) kb = [[{ text: "\u2705 Confirm", callback_data: `c:${nonce}`, style: "danger" }, { text: "\u2716\ufe0f Cancel", callback_data: `x:${nonce}` }]];
-      const r = await send400(token, "sendMessage", { chat_id: ownerId, text, ...(kb && { reply_markup: { inline_keyboard: kb } }), ...(effect && { message_effect_id: effect }) });
+      const r = await send400(token, "sendMessage", { chat_id: ownerId, ...NO_PREVIEW, text, ...(kb && { reply_markup: { inline_keyboard: kb } }), ...(effect && { message_effect_id: effect }) });
       return r.message_id as number;
     },
-    async send(text, id) {
+    async send(text, id, extra) {
       const r = await send400(token, "sendMessage", {
-        chat_id: ownerId, text,
-        reply_markup: { inline_keyboard: [[{ text: "\u2705 Allow", callback_data: `a:${id}`, style: "success" }, { text: "\u26D4 Deny", callback_data: `d:${id}`, style: "danger" }]] },
+        chat_id: ownerId, ...NO_PREVIEW, text,
+        reply_markup: { inline_keyboard: [[{ text: "\u2705 Allow", callback_data: `a:${id}`, style: "success" }, { text: "\u26D4 Deny", callback_data: `d:${id}`, style: "danger" }], ...(extra ?? [])] },
       });
       return r.message_id as number;
     },
     async typing() { await call(token, "sendChatAction", { chat_id: ownerId, action: "typing" }); },
     async edit(messageId, text, kb) {
-      await send400(token, "editMessageText", { chat_id: ownerId, message_id: messageId, text, ...(kb && { reply_markup: { inline_keyboard: kb } }) });
+      await send400(token, "editMessageText", { chat_id: ownerId, ...NO_PREVIEW, message_id: messageId, text, ...(kb && { reply_markup: { inline_keyboard: kb } }) });
     },
     async answerCallback(id, text) { await call(token, "answerCallbackQuery", { callback_query_id: id, text }); },
   };
@@ -114,30 +117,23 @@ export type BotCtx = { db: Db; conns: Conns; tg: BotApi; ownerId: number; now: (
 const MAX_AGE_S = 120, CONFIRM_TTL_MS = 120_000, REPLY_MAX = 4000, IGNORE_AUDIT_MS = 3_600_000;
 const ignoredAt = new Map<number | string, number>(); // sender id -> last tg_ignored audit
 const cap = (s: string) => (s.length > REPLY_MAX ? s.slice(0, REPLY_MAX - 2) + "\n\u2026" : s);
-// Bot state (pending questions, confirms, buttons) lives in kv as JSON under "tg:<kind>:<key>", each entry with its own
-// expiry, so a restart keeps it; purge (hourly and at startup) drops expired rows. Single use and message binding are
-// unchanged: an entry is only stored once its bot message id is known, and deleted before its action runs.
-const store = <T extends { expires: number }>(kind: string) => ({
-  get: (db: Db, k: string | number): T | undefined => { const v = kvGet(db, `tg:${kind}:${k}`); return v === null ? undefined : JSON.parse(v); },
-  set: (db: Db, k: string | number, v: T) => kvSet(db, `tg:${kind}:${k}`, JSON.stringify(v)),
-  delete: (db: Db, k: string | number) => void db.query("DELETE FROM kv WHERE key=?").run(`tg:${kind}:${k}`),
-});
+// Bot state lives in kv (store, in approvals.ts).
 // Pending confirmations. mid is the bot message the buttons are on.
 const pending = store<{ action: string; args: string[]; mid: number; expires: number }>("c");
-const newNonce = () => crypto.getRandomValues(new Uint8Array(16)).toBase64({ alphabet: "base64url", omitPadding: true });
 // A bare command that needs arguments (and "/invite" without a name) asks a question; the owner's next plain message
 // (through the same gates) is the answer. Owner id -> command and expiry.
 const ASK_TTL_MS = 600_000;
 // args: what is already known (/ask: the machine; "thread": the /ask conversation and its machine).
 type Wait = { cmd: string; args?: string[]; expires: number };
 const awaiting = store<Wait>("await");
-const TWO_ARGS = ["link", "unlink", "visibility", "note_visibility"];
+const TWO_ARGS = ["link", "unlink", "visibility", "note_visibility", "promote", "slot", "slot_rename"];
 const ASK_TAIL = "\nSend it as a message, or any /command to cancel.";
 const copyKb = (line: string): Keyboard => [[{ text: "\u{1F4CB} Copy installer", copy_text: { text: line }, style: "success" }]];
 const MENU: Btn[][] = [
   [{ text: "\u2795 Invite a machine", act: "invite", style: "primary" }, { text: "\u{1F5A5}\ufe0f Machines", act: "peers", style: "primary" }],
   [{ text: "\u{1F4DD} Notes", act: "notes", style: "primary" }, { text: "\u2753 Help", act: "help", style: "primary" }],
   [{ text: "\u{1F4AC} Ask a machine", act: "ask", style: "primary" }],
+  [{ text: "\u{1F4DA} Standards", act: "standards", style: "primary" }, { text: "\u{1F5F3}\ufe0f Candidates", act: "candidates", style: "primary" }],
 ];
 const HELLO = "\u{1F44B} crosstalk hub. Tap a button, or send a command:\n\n";
 // Installer messages wait for their machine: the "waiting" line turns into "joined" on enroll (peer -> message).
@@ -219,7 +215,9 @@ async function command(ctx: BotCtx, cmd: string, args: string[], answer?: Wait):
     return joining.set(db, peer, { mid, text, expires: t + ASK_TTL_MS });
   }
   if (cmd === "help" || !isCommand(cmd)) return void await sayButtons(ctx, cap(HELLO + r.text), MENU);
-  if (!r.confirm) return void await tg.say(cap(r.text));
+  // Cards (candidates, standards, show): only the cards are sent, each split if long, buttons on its last part.
+  if (r.cards) { for (const c of r.cards) await sayLong(ctx, c.text, c.buttons); return; }
+  if (!r.confirm) return void await sayLong(ctx, r.text, []);
   const nonce = newNonce();
   const mid = await tg.say(cap(r.text), nonce);
   pending.set(db, nonce, { ...r.confirm, mid, expires: t + CONFIRM_TTL_MS });
@@ -229,10 +227,8 @@ async function command(ctx: BotCtx, cmd: string, args: string[], answer?: Wait):
 // into the message's buttons, whose act is a command line ("peers", "rotate laptop") or "pick <peer>" (link picker).
 // Like the link buttons: bound to the bot message, single use, and each tap re-arms the message under a fresh nonce so
 // it stays usable. Destructive acts go on to the confirm flow. Kept 10 minutes.
-const BTN_MAX = 8, BTN_TTL_MS = 600_000;
-type Btn = { text: string; act: string; style?: "success" | "danger" | "primary" };
-type Armed = { text: string; rows: Btn[][]; mid: number; ttl?: number; expires: number };
-const armed = store<Armed>("b");
+const BTN_MAX = 8;
+type Btn = Button;
 const PICK: Record<string, { act: string; icon: string; style: Btn["style"] }> = {
   ask: { act: "ask", icon: "\u{1F4AC}", style: "primary" },
   rotate: { act: "rotate", icon: "\u{1F501}", style: "primary" }, link: { act: "pick", icon: "\u{1F517}", style: "success" }, revoke: { act: "revoke", icon: "\u26D4", style: "danger" },
@@ -242,18 +238,57 @@ const activePeers = (ctx: BotCtx) =>
 
 // The keyboard under a fresh nonce; save(mid) stores the state once the message it is on is known. ttl: the Reply button
 // of an /ask conversation lives as long as the conversation.
-function arm(ctx: BotCtx, text: string, rows: Btn[][], ttl = BTN_TTL_MS): { kb?: Keyboard; save?: (mid: number) => void } {
-  if (!rows.length) return {};
-  const nonce = newNonce();
-  let i = 0;
-  return { save: (mid) => armed.set(ctx.db, nonce, { text, rows, mid, ttl, expires: ctx.now() + ttl }),
-    kb: rows.map((r) => r.map((b) => ({ text: b.text, callback_data: `b:${nonce}:${i++}`, ...(b.style && { style: b.style }) }))) };
-}
 async function sayButtons(ctx: BotCtx, text: string, rows: Btn[][], ttl?: number): Promise<number> {
   const v = arm(ctx, text, rows, ttl);
   const mid = await ctx.tg.say(text, undefined, v.kb); // if this throws, nothing is stored
   v.save?.(mid);
   return mid;
+}
+
+// Long replies go out as several messages, split on line boundaries; a line longer than one message is cut and its
+// continuations "│ "-prefixed, so no part starts with unprefixed peer text. The buttons go on the last part.
+export function splitReply(text: string, max = REPLY_MAX): string[] {
+  // Cut on code points, so an emoji is never split into a lone surrogate (which Telegram refuses).
+  const cutAt = (l: string, from: number, n: number) => { let e = Math.min(l.length, from + n); if (e < l.length && /[\uD800-\uDBFF]/.test(l[e - 1]!)) e--; return e; };
+  const lines = text.split("\n").flatMap((l) => {
+    if (l.length <= max) return [l];
+    let e = cutAt(l, 0, max);
+    const out = [l.slice(0, e)];
+    while (e < l.length) { const s = e; e = cutAt(l, s, max - 2); out.push("\u2502 " + l.slice(s, e)); }
+    return out;
+  });
+  const parts: string[] = [];
+  let cur = "";
+  for (const l of lines) {
+    if (cur && cur.length + 1 + l.length > max) { parts.push(cur); cur = l; } else cur = cur ? `${cur}\n${l}` : l;
+  }
+  return [...parts, cur];
+}
+async function sayLong(ctx: BotCtx, text: string, rows: Btn[][]): Promise<void> {
+  const parts = splitReply(text);
+  for (const p of parts.slice(0, -1)) await ctx.tg.say(p);
+  await sayButtons(ctx, parts.at(-1)!, rows);
+}
+
+// The weekly digest, checked hourly. The first check only starts the clock (the first digest comes a week after the
+// upgrade); digest_last advances only once Telegram took the message, so a failure is retried at the next check.
+export const DIGEST_EVERY_MS = 7 * 86_400_000;
+// A digest is split once and its parts queued in kv (digest_pending); each part leaves the queue only after Telegram took
+// it, so a failure half way resends only the rest, never a part already delivered.
+export async function maybeDigest(ctx: BotCtx): Promise<void> {
+  const { db } = ctx;
+  const now = ctx.now(), last = Number(kvGet(db, "digest_last") ?? NaN);
+  const pending = () => JSON.parse(kvGet(db, "digest_pending") ?? "[]") as string[];
+  if (!Number.isFinite(last)) return kvSet(db, "digest_last", String(now));
+  if (!pending().length && now - last >= DIGEST_EVERY_MS) {
+    const text = digest(db, last, now);
+    kvSet(db, "digest_pending", JSON.stringify(text ? splitReply(text) : []));
+    kvSet(db, "digest_last", String(now));
+  }
+  for (let q = pending(); q.length; q = pending()) {
+    await ctx.tg.say(q[0]!);
+    kvSet(db, "digest_pending", JSON.stringify(q.slice(1)));
+  }
 }
 
 // /peers: status dots and, for up to 8 active machines, Rotate / Link / Revoke.
@@ -279,6 +314,18 @@ async function buttonTap(ctx: BotCtx, cb: Callback): Promise<void> {
   if (cb.message?.message_id !== s.mid) {
     audit(db, t, null, "tg_callback_stale", `button msg=${cb.message?.message_id}`);
     return tg.answerCallback(cb.id, "stale button");
+  }
+  // keep: read-only buttons on another keyboard (the Show buttons of a batch approval): never re-armed or edited, so
+  // the message keeps its Allow/Deny; still owner-only and bound to that message.
+  if (s.keep) {
+    if (t > s.expires) return tg.answerCallback(cb.id, "expired");
+    // Each read-only button works once per card, so repeated taps cannot flood the chat with a long record.
+    const i = Number(m[2]);
+    if (s.used?.includes(i)) return tg.answerCallback(cb.id, "already shown above");
+    armed.set(db, m[1]!, { ...s, used: [...(s.used ?? []), i] });
+    await tg.answerCallback(cb.id, "ok");
+    const [cmd, ...args] = btn.act.split(" ");
+    return command(ctx, cmd!, args);
   }
   armed.delete(db, m[1]!); // single use
   if (t > s.expires) {

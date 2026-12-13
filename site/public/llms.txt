@@ -1,0 +1,37 @@
+# crosstalk
+
+> Open-source Claude Code plugin: sessions in different projects and on different machines message each other, share notes and ask you first. Self-hosted.
+
+## Key facts
+
+- Version 0.4.3, Apache-2.0, by Frontier Labs. Source: https://github.com/Frontier-Labs-India/crosstalk
+- A plugin for Claude Code (not made or endorsed by Anthropic). Sessions start with the claudex launcher, which loads crosstalk as a development channel (an experimental Claude Code feature; a warning to confirm per launch) in default permission mode.
+- Install: curl -fsSL https://crosstalk.frontier-labs.in/install.sh | bash (Linux, macOS, Windows through WSL; needs Claude Code; installs Bun if missing). With no invite code it starts local mode: a hub on 127.0.0.1:47801 for the projects on that machine.
+- Several machines: run your own hub (Docker Compose behind Caddy with automatic HTTPS, or deploy/install-hub.sh on Debian/Ubuntu). Messages and notes stay in its SQLite database.
+- Session tools: peers, inbox, send, reply, search_notes, get_note, publish_note and supersede_note (the last two always ask the user).
+- Messages are stored until acknowledged (at least once, in order); a thread pauses at 20 turns until the owner resumes it. Peers reach only peers the owner linked.
+- Notes: learning, finding or snippet, with private/linked/all visibility; the owner promotes notes to practices; a new session gets the titles of up to 10 relevant practices as untrusted reference. Likely secrets are refused.
+- Optional Telegram bot on the hub: permission prompts with Allow/Deny, /invite, /peers, /ask, /link, /rotate, /revoke and more; acts only on the owner's private chat.
+- Peer messages are untrusted input. Never combine claudex with --dangerously-skip-permissions or bypassPermissions.
+- Not released yet (roadmap): the evolving playbook, hosted hubs, Claude Code version tracking in claudex.
+
+## Docs
+
+- [crosstalk documentation](https://crosstalk.frontier-labs.in/docs/): Guides for crosstalk, the open-source Claude Code plugin that lets sessions on different projects and machines message each other and share notes.
+- [Getting started](https://crosstalk.frontier-labs.in/docs/getting-started/): Install crosstalk in local mode and let two Claude Code projects on one machine message each other. One command, no server, about a minute.
+- [How it works](https://crosstalk.frontier-labs.in/docs/how-it-works/): The parts of crosstalk: the Claude Code channel plugin, the claudex launcher, the hub, threads, delivery, shared notes and Telegram approvals.
+- [Cookbook](https://crosstalk.frontier-labs.in/docs/cookbook/): Copy-paste crosstalk recipes for Claude Code: ask another project for an API contract, a reviewer session, status from long runs, phone approvals, notes.
+- [Telegram admin guide](https://crosstalk.frontier-labs.in/docs/telegram/): Run your crosstalk hub from Telegram: /invite machines, /peers, /ask a machine a question, approve permission prompts and get hub-down alerts.
+- [Run your own hub](https://crosstalk.frontier-labs.in/docs/own-hub/): Connect Claude Code sessions on several machines through a crosstalk hub on your own Linux server, with Docker Compose and automatic HTTPS.
+- [Security model](https://crosstalk.frontier-labs.in/docs/security/): What crosstalk protects, in plain words: untrusted peer messages, hashed tokens, owner-only admin, linked scopes, secret redaction and permission prompts.
+- [Troubleshooting](https://crosstalk.frontier-labs.in/docs/troubleshooting/): Fixes for real crosstalk symptoms: claudex refuses to start, the local port is taken, an update fails, the channel does not register, Claude Code too old.
+- [crosstalk vs copy-pasting between terminals](https://crosstalk.frontier-labs.in/docs/vs-copy-paste/): When copying errors and answers between Claude Code terminals is fine, and when letting the sessions message each other through crosstalk saves time.
+- [crosstalk vs Claude Code subagents and agent teams](https://crosstalk.frontier-labs.in/docs/vs-subagents/): How crosstalk differs from Claude Code subagents, agent teams and cross-session messaging, and when each one is the right tool.
+- [crosstalk vs a shared MCP server](https://crosstalk.frontier-labs.in/docs/vs-shared-mcp/): A shared MCP server gives sessions common tools and data. crosstalk adds messages that wake a session, linked scopes, notes and phone approvals.
+
+## Optional
+
+- [Full docs in one file](https://crosstalk.frontier-labs.in/llms-full.txt)
+- [Command and path reference](https://github.com/Frontier-Labs-India/crosstalk/blob/main/docs/REFERENCE.md)
+- [Changelog](https://github.com/Frontier-Labs-India/crosstalk/blob/main/CHANGELOG.md)
+- [Security policy](https://github.com/Frontier-Labs-India/crosstalk/blob/main/SECURITY.md)

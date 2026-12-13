@@ -77,8 +77,12 @@ export function link(db: Db, a: string, b: string) {
 export const unlink = (db: Db, a: string, b: string) =>
   void db.query("DELETE FROM links WHERE (a=?1 AND b=?2) OR (a=?2 AND b=?1)").run(a, b);
 
+// A revocation also spends the peer's pending bound codes, so a rotation code issued earlier cannot lift it later.
 export const revoke = (db: Db, name: string, now: number) =>
-  db.query("UPDATE peers SET revoked_at=? WHERE name=? AND revoked_at IS NULL").run(now, name).changes === 1;
+  db.transaction(() => {
+    db.query("UPDATE invites SET used_at=? WHERE peer=? AND used_at IS NULL").run(now, name);
+    return db.query("UPDATE peers SET revoked_at=? WHERE name=? AND revoked_at IS NULL").run(now, name).changes === 1;
+  }).immediate();
 
 export const isActive = (db: Db, peer: string): boolean =>
   !!db.query("SELECT 1 FROM peers WHERE name=? AND revoked_at IS NULL AND name<>'hub'").get(peer);

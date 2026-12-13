@@ -1,0 +1,28 @@
+[Unit]
+Description=claude-cross hub backup failed: tell the owner on Telegram
+# Started by OnFailure= of claude-cross-backup.service. Sends one plain message; no file, no data from the backup.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+# TG_BOT_TOKEN and TG_OWNER_ID; read by systemd as root. "-": no file, the script stays quiet.
+EnvironmentFile=-/etc/claude-cross/hub.env
+UnsetEnvironment=TG_API BACKUP_DIR BACKUP_DB BACKUP_PUB BACKUP_DATE BACKUP_TG_MAX_BYTES BACKUP_TG_TRIES BACKUP_TG_DELAY
+ExecStart=/opt/claude-cross-hub/deploy/backup-upload.sh --backup-failed
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+CapabilityBoundingSet=
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+InaccessiblePaths=-/var/lib/claude-cross -/var/backups/claude-cross
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

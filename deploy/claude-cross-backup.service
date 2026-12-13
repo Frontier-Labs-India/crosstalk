@@ -1,5 +1,7 @@
 [Unit]
-Description=claude-cross hub database backup
+Description=claude-cross hub database backup (plain copy, plus an age-encrypted copy for Telegram)
+# The upload unit does not run when this fails (Requires=): tell the owner from here.
+OnFailure=claude-cross-backup-alert.service
 
 [Service]
 Type=oneshot
@@ -7,8 +9,16 @@ User=claude-cross
 Group=claude-cross
 WorkingDirectory=/var/backups/claude-cross
 ExecStart=/opt/claude-cross-hub/deploy/backup.sh
+# The owner's age public key. /etc/claude-cross is root-only: here it is an empty tmpfs with just backup.pub
+# bind-mounted in by systemd (as root); "-": no key, no mount, and backup.sh makes the plain copy only.
+# This user never gets hub.env (the bot token).
+TemporaryFileSystem=/etc/claude-cross:ro
+BindReadOnlyPaths=-/etc/claude-cross/backup.pub
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
+PrivateNetwork=yes
+# Same uid as the hub, which holds the bot token in its environment: no view of its /proc/<pid>/environ.
+PrivatePIDs=yes
 ReadWritePaths=/var/lib/claude-cross /var/backups/claude-cross

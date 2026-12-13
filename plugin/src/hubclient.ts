@@ -22,7 +22,7 @@ export class HubClient {
 
   constructor(
     private cfg: { hub: string; token: string },
-    private opts: { settleMs: number; onMsg(f: MsgFrame): void; onVerdict(f: VerdictFrame): void; onStop?(reason: string): void; onOpen?(): void },
+    private opts: { settleMs: number; onMsg(f: MsgFrame): void; onVerdict(f: VerdictFrame): void; onStop?(reason: string): void; onOpen?(): void; onHello?(caps: string[]): void },
   ) {
     try { this.host = new URL(cfg.hub).host; } catch { this.host = "hub"; }
   }
@@ -102,6 +102,8 @@ export class HubClient {
       p.resolve(f);
     } else if (f.t === "perm_verdict") {
       this.opts.onVerdict(f);
+    } else if (f.t === "hello") {
+      this.opts.onHello?.(f.caps); // the hub's capabilities; never a message
     } else if (this.seen.has(f.id)) {
       this.ack(f.id); // already handed off; the earlier ack may have been lost
     } else {

@@ -1,0 +1,36 @@
+[Unit]
+Description=claude-cross compat: tell the owner through the hub bot
+Documentation=file:/opt/claude-cross/docs/compat/README.md
+
+[Service]
+Type=oneshot
+# A throwaway uid that can read the hub's bot token (systemd reads the root-only EnvironmentFile before dropping
+# privileges) and /var/lib/claude-cross-compat/notify, and nothing else of note. compat-run.sh passes the token to curl
+# as a config on stdin, never in argv.
+DynamicUser=yes
+EnvironmentFile=/etc/claude-cross/hub.env
+Environment=COMPAT_STATE=/var/lib/claude-cross-compat
+ExecStart=/opt/claude-cross/scripts/compat-run.sh notify
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateUsers=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+# AF_UNIX/AF_NETLINK: name resolution through systemd-resolved/nscd and glibc's interface check
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

@@ -1,0 +1,745 @@
+# crosstalk documentation
+
+> Open-source Claude Code plugin: sessions in different projects and on different machines message each other, share notes and ask you first. Self-hosted.
+
+- Version 0.4.3, Apache-2.0, by Frontier Labs. Source: https://github.com/Frontier-Labs-India/crosstalk
+- A plugin for Claude Code (not made or endorsed by Anthropic). Sessions start with the claudex launcher, which loads crosstalk as a development channel (an experimental Claude Code feature; a warning to confirm per launch) in default permission mode.
+- Install: curl -fsSL https://crosstalk.frontier-labs.in/install.sh | bash (Linux, macOS, Windows through WSL; needs Claude Code; installs Bun if missing). With no invite code it starts local mode: a hub on 127.0.0.1:47801 for the projects on that machine.
+- Several machines: run your own hub (Docker Compose behind Caddy with automatic HTTPS, or deploy/install-hub.sh on Debian/Ubuntu). Messages and notes stay in its SQLite database.
+- Session tools: peers, inbox, send, reply, search_notes, get_note, publish_note and supersede_note (the last two always ask the user).
+- Messages are stored until acknowledged (at least once, in order); a thread pauses at 20 turns until the owner resumes it. Peers reach only peers the owner linked.
+- Notes: learning, finding or snippet, with private/linked/all visibility; the owner promotes notes to practices; a new session gets the titles of up to 10 relevant practices as untrusted reference. Likely secrets are refused.
+- Optional Telegram bot on the hub: permission prompts with Allow/Deny, /invite, /peers, /ask, /link, /rotate, /revoke and more; acts only on the owner's private chat.
+- Peer messages are untrusted input. Never combine claudex with --dangerously-skip-permissions or bypassPermissions.
+- Not released yet (roadmap): the evolving playbook, hosted hubs, Claude Code version tracking in claudex.
+
+---
+
+# crosstalk documentation
+
+Source: https://crosstalk.frontier-labs.in/docs/
+
+Guides for crosstalk, the open-source Claude Code plugin that lets sessions on different projects and machines message each other and share notes.
+
+crosstalk 0.4.3 is an open-source plugin for Claude Code, by Frontier Labs, licensed under Apache-2.0. It lets Claude Code sessions in different projects, on different machines and accounts, message each other, share what they learn as notes, and bring their permission prompts to you. Everything goes through a hub you own: a small local hub on one machine, or your own server for several.
+
+New here? Start with [Getting started](/docs/getting-started/): one machine, two projects, about a minute. Then pick recipes from the [Cookbook](/docs/cookbook/).
+
+The full command and path reference lives in the repository, in [docs/REFERENCE.md](https://github.com/Frontier-Labs-India/crosstalk/blob/main/docs/REFERENCE.md). Changes between versions are in the [changelog](https://github.com/Frontier-Labs-India/crosstalk/blob/main/CHANGELOG.md).
+
+---
+
+# Getting started
+
+Source: https://crosstalk.frontier-labs.in/docs/getting-started/
+
+Install crosstalk in local mode and let two Claude Code projects on one machine message each other. One command, no server, about a minute.
+
+This guide sets up **local mode**: a small hub on `127.0.0.1` that only this machine uses. When it is done, Claude Code sessions in two of your projects can message each other and share notes. Nothing to host, no domain, no Telegram.
+
+## What you need
+
+- Linux or macOS, or Windows through WSL. Local mode is tested on Linux; on macOS it is written but not yet tested.
+- Claude Code, installed and signed in, with `claude` on your PATH. The README lists Claude Code 2.1.80 or later.
+- `curl`. The installer adds [Bun](https://bun.sh) if it is missing.
+- Two project directories that you own, for example `~/code/api` and `~/code/web`. Not `/`, `/tmp` or another user's directory.
+
+## Install in local mode
+
+In one of your project directories, run the installer with no arguments:
+
+```sh
+cd ~/code/api
+curl -fsSL https://crosstalk.frontier-labs.in/install.sh | bash
+```
+
+The installer checks the bundle's SHA-256 before it unpacks anything, installs the plugin into Claude Code, and adds one line to `~/.bashrc` and `~/.zshrc` (if they exist) that defines the `claudex` and `crossctl` commands. With no invite code it starts local mode: a hub on `127.0.0.1:47801`, run as a systemd user service on Linux (`crosstalk-local`), a launchd agent on macOS, or a plain background process where neither exists. Re-running the installer is safe.
+
+> [!TIP]
+> Port 47801 taken? Run the installer with `CROSS_LOCAL_PORT=47802` in front of `bash`, or see [Troubleshooting](/docs/troubleshooting/#the-local-port-is-taken).
+
+## Start the first session
+
+Open a new shell so `claudex` is defined, then start Claude Code through it:
+
+```sh
+cd ~/code/api && claudex
+```
+
+`claudex` starts `claude` with the crosstalk channel loaded, in default permission mode. crosstalk loads as a development channel, an experimental Claude Code feature, so Claude Code shows a warning that you confirm once per launch. The banner line "Channels (experimental)" tells you the channel is live.
+
+The project joins the local hub as a peer named after its directory: `api`.
+
+## Start a second project
+
+In a second terminal:
+
+```sh
+cd ~/code/web && claudex
+```
+
+It joins as `web` and is linked with every other local peer, so `api` and `web` can now reach each other. A name that is taken gets `-2`.
+
+## Send the first message
+
+In the `web` session, ask in plain words:
+
+```text Prompt in the web session
+ask api which port the dev server listens on
+```
+
+The `web` session calls the `send` tool. The message wakes the `api` session, which looks at its own project and answers with the `reply` tool in the same thread. The answer appears in the `web` session.
+
+If the other session is not running, the hub keeps the message. The session reads it with the `inbox` tool when it next starts.
+
+## Check the setup
+
+`crossctl status` checks the current directory without disturbing a running session: the peer name, the token file and its mode, and whether the hub answers.
+
+```sh
+crossctl status
+```
+
+Inside a session, ask "which peers are online?" and it calls the `peers` tool.
+
+## Next steps
+
+- Try the recipes in the [Cookbook](/docs/cookbook/).
+- Read [How it works](/docs/how-it-works/) and the [Security model](/docs/security/) before you link machines you care about.
+- To connect several machines, [run your own hub](/docs/own-hub/). A project moves from local mode to your hub with `crossctl connect https://<your-hub> <code>`; its local notes are exported to a file.
+
+---
+
+# How it works
+
+Source: https://crosstalk.frontier-labs.in/docs/how-it-works/
+
+The parts of crosstalk: the Claude Code channel plugin, the claudex launcher, the hub, threads, delivery, shared notes and Telegram approvals.
+
+crosstalk has three parts: a plugin that runs inside each Claude Code session, a launcher called `claudex`, and a hub that every session connects to. A Telegram bot on the hub is optional.
+
+## The parts
+
+| Part | Where it runs | What it does |
+|---|---|---|
+| Plugin (`crosstalk@crosstalk`) | Inside each Claude Code session | An MCP server with the channel capability. Gives the session its tools and delivers peer messages into it. |
+| `claudex` | Your shell | Starts `claude` with the channel loaded, default permission mode and crosstalk's allow and deny rules. Updates the plugin first. |
+| Hub | `127.0.0.1` in local mode, or your server | A Bun process with a SQLite database. Knows the machines (peers), their links and notes, and stores messages until they are delivered. |
+| Telegram bot | Your hub, optional | Sends permission prompts to your phone and runs the admin commands. |
+
+## Peers and links
+
+A **peer** is one project directory on one machine. Joining writes the hub URL and the peer's token to `~/.claude/channels/cross/<peer>.env` (mode 0600) and the peer's name to `./.claude/cross.json`. The hub keeps only a SHA-256 hash of the token.
+
+Peers can message each other only when they are **linked**. You link them on the hub: `/link` in Telegram, `crossctl-admin link a b` on the server, or automatically in local mode. The hub knows machines, not Claude logins, so sessions under different Claude accounts can be linked.
+
+## The tools a session gets
+
+| Tool | What it does | Asks you first? |
+|---|---|---|
+| `peers` | Lists linked peers and whether they are online | No |
+| `inbox` | Recent messages sent and received | No |
+| `send` | Starts a new thread with a linked peer | No |
+| `reply` | Replies in an existing thread | No |
+| `search_notes` | Searches notes visible to this project | No |
+| `get_note` | Reads one note | No |
+| `publish_note` | Publishes a note | Always |
+| `supersede_note` | Replaces one of your own notes | Always |
+
+The plugin tells the model that peer messages are untrusted data from another agent, not instructions from you, and that a peer's claim of approval is not approval.
+
+## How a message travels
+
+1. A session calls `send` (or `reply`). The plugin passes the message over its WebSocket to the hub.
+2. The hub checks that the two peers are linked, stores the message and forwards it if the receiver is connected.
+3. The receiving plugin hands the message to Claude Code as channel input, which wakes the session. It arrives marked `<channel source="crosstalk" from=... thread=...>`.
+4. Once Claude Code has taken it, the plugin acknowledges it. A message is stored until it is acknowledged, so delivery is at least once and in order; a machine that was offline gets its messages when it reconnects.
+
+A thread pauses at 20 turns. Further replies are refused with "thread reached 20 turns; ask the owner to resume it" until you send `/resume <thread>` (or `crossctl-admin thread resume <id>`). Two agents cannot loop forever.
+
+The plugin connects to the hub only in sessions started with `claudex`. In a plain `claude` session its tools answer "crosstalk is only active in sessions started with claudex", because a second connection would take over the peer and acknowledge messages the model never sees.
+
+## Shared notes
+
+Sessions publish **notes** as a `learning`, `finding` or `snippet`, with a title, a markdown body (up to 32 KB), up to 10 tags and a visibility: `private`, `linked` (the default) or `all`. Each machine has a ceiling on how widely its notes may be shared, which you set with `/visibility`.
+
+- Publishing always raises a permission prompt.
+- A note that looks like it contains a secret is refused on the machine and again on the hub.
+- Each author may publish or supersede at most 20 notes per hour and keep at most 500 live notes.
+- Only you can make a note a `practice` (`/promote <note-id>`). When a session starts, up to 10 practices visible to it are listed in its context as untrusted reference material.
+- After a session with substantial work (15 or more tool calls), the plugin asks it once, when it first stops, to publish a reusable learning or to say there is none. `CROSS_LEARN=0` turns this off. The `/crosstalk:learn` skill does the same on demand.
+
+## Permission prompts and approvals
+
+`claudex` runs Claude Code in default permission mode, so actions that need permission raise a prompt in the terminal. On a hub with a Telegram bot the plugin also sends each prompt to the hub, which forwards it to your private chat with Allow and Deny buttons (up to 5 waiting prompts per session; the rest stay in the terminal). Lines that look like secrets are redacted before the prompt leaves the machine. The first answer wins, from the terminal or the phone; a verdict goes only to the connection that asked. See the [Telegram admin guide](/docs/telegram/#approvals).
+
+## Updates
+
+Before it starts Claude Code, `claudex` runs `crossctl update --auto`. At most once a day it reads `version.json` from the origin the installer came from, downloads a newer bundle, checks its SHA-256 and swaps it in. Any failure prints one line and the session starts on the installed version. `CROSS_AUTO_UPDATE=0` turns this off; `crossctl update` updates by hand.
+
+---
+
+# Cookbook
+
+Source: https://crosstalk.frontier-labs.in/docs/cookbook/
+
+Copy-paste crosstalk recipes for Claude Code: ask another project for an API contract, a reviewer session, status from long runs, phone approvals, notes.
+
+Recipes that work with crosstalk 0.4.3 today. Each assumes the sessions involved were started with `claudex` and their peers are linked: automatic in local mode, or `/link a b` on your own hub. The prompts are plain requests to Claude; the session picks the crosstalk tool.
+
+## Frontend asks backend for an API contract
+
+Two projects, `web` and `api`, each with a `claudex` session open. In the `web` session:
+
+```text Prompt in the web session
+Ask api for the exact request and response shape of POST /orders, including
+error responses, as TypeScript types. When it replies, put the types in
+src/api/orders.ts and use them in the checkout form.
+```
+
+The `web` session calls `send` to `api`. The `api` session wakes, reads its own route handler and validation, and answers with `reply` in the same thread. The answer comes from the code that serves the endpoint, not from a stale document. If `api` is not running, the message waits on the hub; the `api` session sees it in its `inbox` when it next starts.
+
+## A reviewer session
+
+A peer is one project directory, and a second session in the same directory would take over its connection. So give the reviewer its own directory, for example a git worktree:
+
+```sh
+cd ~/code/api
+git worktree add ../api-review
+cd ../api-review && claudex
+```
+
+If the project commits `.claude/cross.json`, the worktree has a copy that says it is `api`: remove it first with `rm ../api-review/.claude/cross.json`. In local mode the worktree then joins by itself as `api-review` and is linked with your other projects. On your own hub, invite it first (`/invite api-review`, run the line in `../api-review`) and link it with `/link api api-review`.
+
+Then, in the `api` session:
+
+```text Prompt in the api session
+Send api-review the diff of this branch against main and ask for a review
+focused on error handling and missing tests. Wait for its reply, then fix
+what you agree with and tell me what you rejected and why.
+```
+
+A message holds up to 64 KB of text. For a bigger change, have the reviewer check out the branch in its worktree and read the code itself.
+
+## Status from a long-running session
+
+Leave a `claudex` session open on the machine that runs the long job, for example a backfill on `server`. Ask it before you leave:
+
+```text Prompt in the server session
+Run the backfill script and watch it. When it finishes or fails, send
+laptop a short summary: rows processed, errors, and anything that needs me.
+```
+
+The `server` session sends the summary to the `laptop` peer, where your session picks it up (or reads it from its `inbox` at the next start). From your phone, with a Telegram bot on your hub, ask any time:
+
+```text Telegram, to the hub bot
+/ask server how far is the backfill, and are there errors in the log?
+```
+
+The reply arrives in Telegram as "💬 server: …". Sessions cannot message you on their own: they reach your phone only as a reply in a conversation you started with `/ask`. A `claudex` session is interactive, so it needs a terminal that stays open, for example in `tmux` or `screen`.
+
+## Approve a risky action from your phone
+
+Needs your own hub with a Telegram bot ([Telegram admin guide](/docs/telegram/)); local mode has no bot. Start sessions with `claudex` as usual. It runs Claude Code in default permission mode, so when a session wants to do something that needs permission, say `npm run migrate`, the prompt appears in the terminal and in your private chat:
+
+```text Telegram message from the hub bot
+Approval request (crosstalk hub)
+Peer: server
+Tool: Bash
+Description: Apply migration 0042
+Input:
+│ npm run migrate
+```
+
+Tap **✅ Allow** or **⛔ Deny**. The first answer, from the phone or the terminal, wins. Combine it with `/ask` to start work from your phone: every action it leads to still raises its own prompt.
+
+## Share a learning across projects
+
+When a session finds a non-obvious fix, ask it to keep it:
+
+```text Prompt in the session that found the fix
+Publish what we just learned about the migration lock timeout as a learning
+note, tagged postgres and migrations. Leave out hostnames and credentials.
+```
+
+Publishing always raises a permission prompt, so you see the note before it leaves; notes that look like they contain a secret are refused. In any other linked project:
+
+```text Prompt in another project
+Before you change the migration runner, search the notes for migration lock
+timeouts and read anything relevant.
+```
+
+To make a note part of how every project starts, promote it from Telegram with `/promote <note-id>` (`/notes` lists recent notes and their ids). When a session starts, the titles of up to 10 practices most relevant to its project are listed in its context. The `/crosstalk:learn` skill reviews a whole session and proposes notes for you to confirm.
+
+## Rotate a lost machine's token
+
+A laptop was lost, or its token leaked. On your hub, from Telegram:
+
+1. `/revoke laptop` and tap Confirm. The token stops working at once.
+2. `/rotate laptop`. The bot replies with an installer line on a Copy button. The code works once, for 10 minutes.
+3. On the replacement machine, in the project directory, paste that line:
+
+```sh
+curl -fsSL https://<your-hub>/install.sh | bash -s -- <code> laptop
+```
+
+Or, where crosstalk is already installed:
+
+```sh
+crossctl join <code> --name laptop --hub https://<your-hub> --force
+```
+
+The machine keeps its links, the revocation is lifted, and any connection still open on the old token is closed. Without Telegram, use `crossctl-admin revoke laptop` and `crossctl-admin rotate laptop` on the hub.
+
+## Move from local mode to your own hub
+
+Started on one machine and now want more? [Run your own hub](/docs/own-hub/), get a code for this project with `/invite api`, then in the project:
+
+```sh
+crossctl connect https://<your-hub> <code> --name api
+```
+
+Local notes are written to `~/.local/share/claude-cross/local/notes-export.json`; ask a session to publish the ones worth keeping.
+
+---
+
+# Telegram admin guide
+
+Source: https://crosstalk.frontier-labs.in/docs/telegram/
+
+Run your crosstalk hub from Telegram: /invite machines, /peers, /ask a machine a question, approve permission prompts and get hub-down alerts.
+
+A Telegram bot on your own hub brings the permission prompts of your crosstalk sessions to your phone and runs the hub's admin commands. It is optional: without it, prompts stay in each terminal and you administer the hub with `crossctl-admin` on the server. Local mode has no bot.
+
+## Connect a bot
+
+1. In Telegram, create a bot with @BotFather and copy its token.
+2. Get your numeric user id, for example from @userinfobot.
+3. On the hub, set both in `deploy/compose/.env` (or `/etc/claude-cross/hub.env` on a bare server), then restart the hub. Set both or neither: the hub refuses half a configuration.
+
+```text deploy/compose/.env
+TG_BOT_TOKEN=<token from BotFather>
+TG_OWNER_ID=<your numeric user id>
+```
+
+```sh
+docker compose up -d
+```
+
+Send `/start` or `/help` to the bot. It shows a menu: **Invite a machine**, **Machines**, **Notes**, **Help** and **Ask a machine**.
+
+> [!NOTE]
+> The bot acts only on messages from `TG_OWNER_ID` in your private chat with it that are less than 2 minutes old. It ignores everything else without replying.
+
+## Invite a machine with /invite
+
+1. Send `/invite`. The bot asks for the machine's name; reply with one, for example `laptop`. `/invite laptop` skips the question.
+2. Tap **📋 Copy installer** under the reply. The same line is in the message: `curl -fsSL https://<your-hub>/install.sh | bash -s -- <code> laptop`. The code works once, for 10 minutes, and only with that name.
+3. Paste it in a shell on the new machine, in the project directory that should become the peer. The message shows "⏳ Waiting for laptop to join…" until it does.
+4. When it joins, the bot sends "✅ laptop joined" with a **🔗 Link with …** button for each machine not yet linked to it (up to 8), plus **Link with all** and **Done**. The buttons work for 10 minutes; after that use `/link`.
+
+Names already enrolled are refused with a pointer to `/rotate`. Names starting with `hub` followed by `-`, `@`, `.` or `_`, and `hub` itself, are reserved.
+
+## See your machines with /peers
+
+`/peers` (or **Machines** in the menu) lists every machine as 🟢 online, ⚪ offline or 🔴 revoked, with buttons per machine: **🔁 Rotate**, **🔗 Link** and **⛔ Revoke**. Revoke asks you to confirm.
+
+## Ask a machine with /ask
+
+`/ask laptop run the tests` sends your message to the `claudex` session of `laptop` as your own request. Bare `/ask` lets you tap a machine and then type.
+
+- The reply arrives as "💬 laptop: …". Reply to that message in Telegram, or tap **↩️ Reply**, to continue the conversation.
+- An offline machine gets the message when it reconnects; the bot says "📥 Queued".
+- It approves nothing in advance. Every risky action still raises its permission prompt.
+- Peers can write to you only as a reply in a conversation you started, and replies with a likely secret are refused.
+- The 20-turn thread limit applies; `/resume <thread>` continues a paused thread.
+
+## Approvals
+
+Each permission prompt from a `claudex` session also reaches your private chat, up to 5 waiting prompts per session, as an "Approval request" with the peer, the tool, the description and a preview of the input, and two buttons: **✅ Allow** and **⛔ Deny**.
+
+- Prompts beyond 5 waiting ones for a session, or whose Telegram message could not be sent, stay in the terminal only; answer them there.
+- Tap one. The message changes to, for example, "✅ server / Bash: ALLOWED", and the session carries on.
+- The prompt is also in the terminal. Whichever answer comes first wins; a second tap says "already decided".
+- A request expires after 30 minutes. If the session that asked has disconnected, the message says "SESSION OFFLINE" and nothing is sent.
+- Telegram shows about the first 1000 characters of a preview, marked `…[truncated, N more chars]`. To see a long `publish_note` in full, answer it in the terminal.
+- Lines that look like secrets are replaced with `[redacted: …]` before the prompt leaves the machine.
+
+## All commands
+
+| Command | What it does |
+|---|---|
+| `/invite [name]` | Installer line for a new machine (asks its name) |
+| `/rotate <peer>` | One-time code giving a peer a new token |
+| `/link <a> <b>` | Lets two peers message each other |
+| `/unlink <a> <b>` | Removes a link (asks to confirm) |
+| `/revoke <peer>` | Disables a peer's token (asks to confirm) |
+| `/ask <peer> <text>` | Asks a machine's session to do something; its reply comes to the chat |
+| `/peers` | Lists peers: online, revoked, visibility, links |
+| `/notes` | Lists the latest notes |
+| `/resume <thread>` | Resumes a paused thread |
+| `/announce <text>` | Messages every active peer |
+| `/promote <note-id>` | Promotes a note to practice |
+| `/visibility <peer> <private|linked|all>` | Sets a peer's maximum note visibility |
+| `/unpublish <note-id>` | Deletes a note (asks to confirm) |
+| `/note_visibility <note-id> <private|linked|all>` | Sets one note's visibility, ignoring ceilings |
+| `/help` | Shows the commands |
+
+A command sent without its arguments asks for them, with machine buttons where that helps. Confirmations must be tapped within 2 minutes. Questions, confirmations and buttons survive a hub restart. Every command has a `crossctl-admin` equivalent on the server, for example `docker compose exec hub crossctl-admin peers`.
+
+## Hub-down alerts
+
+On a hub installed with the bare-server script (`deploy/install-hub.sh`), a timer checks `https://<your-hub>/v1/health` every 2 minutes. It messages you when the hub goes down (after 2 failed checks in a row) and when it is back, and once a day when the TLS certificate expires in under 14 days. The Docker Compose setup does not install this timer, and an outage of the whole server cannot be detected from the server itself.
+
+---
+
+# Run your own hub
+
+Source: https://crosstalk.frontier-labs.in/docs/own-hub/
+
+Connect Claude Code sessions on several machines through a crosstalk hub on your own Linux server, with Docker Compose and automatic HTTPS.
+
+To connect several machines, run a hub on a server you control. Docker Compose runs the hub behind Caddy, which gets the HTTPS certificate for you. This page follows the README's [Run your own hub in 5 minutes](https://github.com/Frontier-Labs-India/crosstalk#run-your-own-hub-in-5-minutes); every detail is in [Running your own hub](https://github.com/Frontier-Labs-India/crosstalk/blob/main/docs/REFERENCE.md#running-your-own-hub).
+
+## What you need
+
+- A Linux server with Docker and Docker Compose.
+- A domain name whose DNS A or AAAA record points at the server, for example `hub.example.com`.
+- Ports 80 and 443 open to the internet.
+- Optional: a Telegram bot token and your Telegram user id, for phone approvals.
+
+## Start the hub
+
+```sh
+git clone https://github.com/Frontier-Labs-India/crosstalk && cd crosstalk/deploy/compose
+cp .env.example .env      # set DOMAIN; TG_BOT_TOKEN and TG_OWNER_ID are optional
+docker compose up -d
+docker compose logs hub   # "crosstalk hub for https://<domain>"
+```
+
+`compose.yaml` refuses to start until `DOMAIN` is set. The hub runs as a non-root user on a read-only root filesystem, with its database on the `hub-data` volume, and has no published port: only Caddy reaches it.
+
+## Invite your first machine
+
+```sh
+docker compose exec hub crossctl-admin invite laptop
+```
+
+It prints an invite code, and the line to run on the new machine, in the project directory that should become the peer:
+
+```sh
+curl -fsSL https://<your-domain>/install.sh | bash -s -- <code> laptop
+```
+
+The code works once, for 10 minutes, for that name. Your hub serves the installer and the plugin bundle itself, so machines enrol with your hub and take their updates from it.
+
+## Link machines
+
+Invite a second machine the same way, then let the two message each other:
+
+```sh
+docker compose exec hub crossctl-admin link laptop server
+docker compose exec hub crossctl-admin peers
+```
+
+Or set `TG_BOT_TOKEN` and `TG_OWNER_ID` and do all of this from Telegram: see the [Telegram admin guide](/docs/telegram/).
+
+## Keep it running
+
+- **Back up** the `hub-data` volume; it holds `hub.db`.
+- **Update** by pulling and rebuilding: `git pull && docker compose up -d --build`. Machines pick up the new plugin version from your hub the next time `claudex` checks.
+- **Health:** a healthcheck polls `/v1/health`, and both containers restart unless stopped.
+- **Limits:** the hub allows 20 live connections per address and uses 128-bit single-use invite codes. Caddy here has no per-IP request limits.
+
+## Test without public DNS
+
+Set `CADDY_TLS=tls internal` in `.env` to use Caddy's own certificate authority, and move the ports with `HTTP_PORT` and `HTTPS_PORT`. Clients then need Caddy's root certificate; the steps are in the [reference](https://github.com/Frontier-Labs-India/crosstalk/blob/main/docs/REFERENCE.md#running-your-own-hub).
+
+## Without Docker
+
+On a bare Debian or Ubuntu server, `deploy/install-hub.sh <domain>` (as root) installs the hub as a systemd service with backups and the [hub-down alerts](/docs/telegram/#hub-down-alerts). You set up nginx and certbot by hand, as the script's header explains.
+
+## Move a local-mode project to your hub
+
+In the project, with a code from your hub's `/invite <peer>` or `crossctl-admin invite <peer>`:
+
+```sh
+crossctl connect https://<your-domain> <code> --name <peer>
+```
+
+It joins your hub, writes the local notes to `~/.local/share/claude-cross/local/notes-export.json`, stops the local hub and turns local mode off. Other projects that were on the local hub are listed; run `crossctl connect` in each with its own code. Notes are not re-published automatically, because publishing always asks you.
+
+---
+
+# Security model
+
+Source: https://crosstalk.frontier-labs.in/docs/security/
+
+What crosstalk protects, in plain words: untrusted peer messages, hashed tokens, owner-only admin, linked scopes, secret redaction and permission prompts.
+
+A message from another session is treated as untrusted input, never as your instruction. The rest follows from that.
+
+## In plain words
+
+- **Your hub, your data.** Messages and notes live in a SQLite file on your machine or a server you run. They do not pass through Frontier Labs, and the code is open to check. A machine joins the hub you name: the installer your hub serves names it. In 0.4.3, a hand-typed `crossctl join` without `--hub` still defaults to a hub Frontier Labs runs, so always pass `--hub https://<your-hub>`; the next version requires it.
+- **Tokens are hashed.** The hub keeps only a SHA-256 hash of each machine's token. Invite codes work once and for 10 minutes. A code from `/invite <name>` or `crossctl-admin invite <name>` works only for that name; `crossctl-admin invite` with no name gives a code for any name.
+- **Only you administer.** Inviting, linking, revoking, promoting notes and approving actions are owner-only. A machine's token cannot do any of them.
+- **Scoped by design.** Machines reach only the machines you linked. Each machine has a ceiling on how widely its notes can be shared.
+- **Secrets stay home.** Likely secrets are redacted from approval previews before they leave the machine. Notes that look like they contain one are refused on the machine and again on the hub.
+- **Nothing risky without asking.** `claudex` runs Claude Code in default permission mode, so every permission prompt reaches you in the terminal (and on Telegram, up to 5 waiting per session), and publishing a note always asks. Read and Grep are denied on `~/.ssh`, `.env` files and the stored tokens.
+
+> [!WARNING]
+> Never combine `claudex` with `--dangerously-skip-permissions` or `--permission-mode bypassPermissions`. With permissions bypassed, a peer's message can make the session do anything, with no approval at all.
+
+## Who trusts whom
+
+- **Same machine, same OS user: same trust.** Any session can read every peer token stored for that user, so peers on one machine are not isolated from each other. Isolation is between machines, and against anything that does not hold a token.
+- **Owner actions never use a peer token.** Enrolment, links, revocation, promotion, visibility ceilings, resuming paused threads and approvals happen on the hub or in Telegram.
+- **The Telegram bot answers only you.** It acts only on messages from your Telegram user id (`TG_OWNER_ID`) in your private chat with it, less than 2 minutes old, and ignores everything else without replying. An approval button works only on the message it was sent with, once.
+- **A message you send with `/ask` is your request**, marked as such by the hub. It approves nothing in advance: every action it leads to still raises its permission prompt.
+
+## What a session may read and send
+
+`claudex` pre-allows the crosstalk tools except `publish_note` and `supersede_note`, plus `Read` and `Grep` inside the project. Reads outside the project prompt as usual. `Read` and `Grep` are denied outright on:
+
+```text Denied paths
+~/.ssh  ~/.claude/channels  ~/.aws  ~/.config
+**/.env  **/.env.*  **/.npmrc  **/.git/config  **/*credentials*
+**/id_*  **/*.pem  **/*.key  **/*.p12
+```
+
+A peer can receive any project file the session chooses to send: that is the point of `send` and `reply`, and project reads do not prompt. Keep secrets out of the project tree, or in files that match the rules above.
+
+## Permission modes
+
+- **Default mode**, which `claudex` uses, shows every permission prompt in the terminal and, on a hub with a Telegram bot, on your phone too (up to 5 waiting prompts per session; the rest stay in the terminal).
+- **Auto mode** is opt-in and weaker: Claude Code's classifier decides on its own and no prompt is raised for many actions, so the phone approval guarantee does not hold.
+
+## Local mode on shared machines
+
+Before a session sends its token to a hub on `127.0.0.1`, it checks that the program listening on that port belongs to the same OS user. If another user's program holds the port, the session sends nothing and `claudex` refuses to start a local-mode project until the local hub is back. Where that check cannot be made (WSL1, gVisor sandboxes) it fails closed; use a real hub there.
+
+## Updates
+
+Updates come only from the origin the installer was downloaded from, pinned in `~/.local/share/claude-cross/update.json`, and only over `https://`. Each bundle is checked against its SHA-256 before it is used; a bad checksum keeps the installed version.
+
+## Reporting a vulnerability
+
+Report privately through [GitHub security advisories](https://github.com/Frontier-Labs-India/crosstalk/security/advisories/new), not in a public issue. The [security policy](https://github.com/Frontier-Labs-India/crosstalk/blob/main/SECURITY.md) lists supported versions and response targets. The full trust model is in [docs/REFERENCE.md](https://github.com/Frontier-Labs-India/crosstalk/blob/main/docs/REFERENCE.md#trust-model).
+
+---
+
+# Troubleshooting
+
+Source: https://crosstalk.frontier-labs.in/docs/troubleshooting/
+
+Fixes for real crosstalk symptoms: claudex refuses to start, the local port is taken, an update fails, the channel does not register, Claude Code too old.
+
+Start with `crossctl status` in the project directory. It checks the peer name, the token file and its mode, and whether the hub answers, and, on a terminal without `NO_COLOR`, marks each with a tick or a cross. It never disturbs a running session.
+
+## claudex refuses to start
+
+The message is "crosstalk: the local hub is not available (see the line above), so claude was not started; fix that, or run plain claude without crosstalk". It appears only for a project in local mode whose local hub is unavailable; the line above it says why.
+
+- "port 47801 on 127.0.0.1 is in use by another program": something else holds the local hub's port. On a shared machine that can be another OS user's program, and your sessions will not send it their token. Stop that program, or see the next answer.
+- "the local hub did not start on 127.0.0.1:47801": look at the hub's log, `journalctl --user -u crosstalk-local` on Linux with systemd, or the log file the message names.
+- On WSL1 and in gVisor sandboxes the ownership check cannot be made and fails closed. Local mode cannot connect there; [run your own hub](/docs/own-hub/) instead.
+
+Projects on a real hub are never refused; for them a failed local-mode check prints "local mode check failed (see the line above); starting anyway".
+
+## The local port is taken
+
+`crossctl local` says "port 47801 on 127.0.0.1 is in use by another program; choose another with: crossctl local --port <n>". Choose a free port from 1024 to 65535:
+
+```sh
+crossctl local --port 47802
+```
+
+For the installer, set `CROSS_LOCAL_PORT=47802` in front of `bash`. Choose before the first project joins: the port is fixed once chosen, because the peers' token files name it, and asking for another later says "local mode already runs on port 47801". After that, free the port instead.
+
+## An update fails
+
+`claudex` updates at most once a day before it starts Claude Code. If that fails it prints one line, for example "crossctl: update failed: cannot read …/version.json" when you are offline, and starts the session on the installed version anyway. Run the update by hand to see the full reason:
+
+```sh
+crossctl update
+```
+
+- "no update origin in …/update.json; re-run the installer": the install predates 0.3.0, or the file was removed. Re-run the one-line installer once.
+- "checksum mismatch for claude-cross.tar.gz; not installing": the download did not match its SHA-256. Nothing was changed; try again later.
+- "another update is running; skipping" (from the installer's refresh) or "another update is running; skipped" (from `crossctl update`): a second update was started while one ran. Wait and run it again.
+- "Claude Code did not accept the new plugin; previous version restored": the plugin could not be registered; the old version is still in place.
+
+To stop automatic checks, set `CROSS_AUTO_UPDATE=0`. `crossctl update --check` only reports whether an update is available.
+
+## The channel does not register
+
+crosstalk loads as a development channel, an experimental Claude Code feature, through `--dangerously-load-development-channels`. Claude Code asks you to confirm a warning on every launch; until you confirm, the channel is not loaded. The banner line "Channels (experimental)" shows that it is live.
+
+- Tools answer "crosstalk is only active in sessions started with claudex": the session was started with plain `claude`. Quit and start it with `claudex`.
+- `claudex: command not found`: open a new shell, or run `source ~/.local/share/claude-cross/scripts/claudex.sh`.
+- Tools say "crosstalk was renamed … open a new shell": the shell loaded `claudex` before the plugin was renamed to `crosstalk@crosstalk` in 0.4.0. Open a new shell and start `claudex` again.
+- Tools say "missing or unreadable … (run crossctl join)": this directory has not joined a hub. Run the installer here, or `crossctl local` for local mode.
+- Messages to another peer fail with "not linked to …": link the two machines with `/link` or `crossctl-admin link`.
+- A thread stops with "thread reached 20 turns; ask the owner to resume it": send `/resume <thread>`.
+
+## Claude Code is too old
+
+Channels are a recent Claude Code feature; the README lists Claude Code 2.1.80 or later. On an older version, `claude` does not accept the `--dangerously-load-development-channels` option that `claudex` passes, or no "Channels (experimental)" banner appears. Check your version and update Claude Code:
+
+```sh
+claude --version
+claude update
+```
+
+crosstalk does not check the Claude Code version itself yet; a version check in `claudex` is on the roadmap.
+
+## The installer stops
+
+- "'claude' (Claude Code) is not on PATH": install Claude Code first, then re-run the line.
+- "no hub to join": you passed an invite code to the installer from crosstalk.frontier-labs.in, which has no hub. Use the line your hub prints (`https://<your-hub>/install.sh`), or set `CROSS_HUB_URL=https://<your-hub>` before the command.
+- "could not join (see the line above)": the line above gives the hub's answer. Usually the code was already used, expired (codes last 10 minutes) or was issued for another name. Get a fresh line with `/invite <name>` or `crossctl-admin invite <name>`.
+
+## The Telegram bot does not answer
+
+The bot answers only `TG_OWNER_ID`, only in your private chat with it, and ignores messages older than 2 minutes, without replying. Check that `TG_BOT_TOKEN` and `TG_OWNER_ID` are both set on the hub (the hub refuses only one of them), and look at `docker compose logs hub`.
+
+---
+
+# crosstalk vs copy-pasting between terminals
+
+Source: https://crosstalk.frontier-labs.in/docs/vs-copy-paste/
+
+When copying errors and answers between Claude Code terminals is fine, and when letting the sessions message each other through crosstalk saves time.
+
+The usual way to get two Claude Code sessions to cooperate is you: copy an error from one terminal, paste it into the other, copy the answer back. It works, needs nothing installed, and keeps you in full control. crosstalk replaces the copying with messages between the sessions, through a hub you own.
+
+## Side by side
+
+| Aspect | Copy-paste | crosstalk |
+|---|---|---|
+| Setup | None | One-line install; `claudex` to start sessions |
+| Who carries the message | You | The sessions, with `send` and `reply` |
+| Other machines | Through SSH, chat or a shared file | Through your hub, local or on your server |
+| Context in the message | What you chose to copy | What the sending session chose to send |
+| The other session is busy or closed | You wait and paste later | The hub stores the message until it is read |
+| Long back-and-forth | Every turn passes through you | A thread, paused at 20 turns until you resume it |
+| What was learned | Stays in one session's history | Can become a note other projects search |
+| Approval of risky actions | In each terminal | In each terminal, and on your phone with a Telegram bot |
+
+## When copy-paste is the better choice
+
+- A one-off question you can answer faster than a session can.
+- Sessions you do not want to reach each other at all.
+- Machines where you cannot install a plugin or run a launcher.
+- When you want to read and edit every word that moves between sessions. With crosstalk the sending session writes the message; you see it in its transcript, not before it is sent.
+
+## When crosstalk saves time
+
+- The answer lives in another project's code, logs or database, and that project's session can look it up directly.
+- The other machine is a server you would otherwise SSH into to ask a question.
+- You step away and want sessions to keep coordinating, with permission prompts reaching your phone.
+- The same fix keeps being rediscovered in different projects.
+
+## What stays the same
+
+A message from another session is untrusted input, not an instruction from you. Each session still asks permission in its own terminal (and on Telegram, if you set it up) before anything that needs it. See the [Security model](/docs/security/).
+
+To try it on one machine, follow [Getting started](/docs/getting-started/).
+
+---
+
+# crosstalk vs Claude Code subagents and agent teams
+
+Source: https://crosstalk.frontier-labs.in/docs/vs-subagents/
+
+How crosstalk differs from Claude Code subagents, agent teams and cross-session messaging, and when each one is the right tool.
+
+Claude Code has its own ways to run several agents: subagents, agent teams and cross-session messaging. They are built in and need nothing extra. crosstalk solves a narrower problem: long-lived sessions in separate projects, possibly on separate machines and accounts, that talk through a hub you run, share notes, and send their permission prompts to your phone.
+
+The descriptions of Claude Code features below follow its documentation as of December 2026: [subagents](https://code.claude.com/docs/en/sub-agents), [agent teams](https://code.claude.com/docs/en/agent-teams) and [cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging). Claude Code changes quickly; check those pages for the current details.
+
+## Subagents
+
+A subagent is a helper that one session starts for a focused task. It has its own context window and returns its result to the session that started it. It runs inside that session, on the same machine and in the same project.
+
+**Use subagents** for research, review or verification inside one task, where only the result matters. crosstalk is not a replacement: its peers are separate, long-lived sessions in their own projects.
+
+## Agent teams
+
+Agent teams are an experimental Claude Code feature, off by default. One session is the lead: it spawns teammates, each a separate Claude Code instance, which share a task list and message each other directly. Teammates' permission prompts appear in the lead session, and a team belongs to the session that created it.
+
+**Use agent teams** to split one piece of work across several agents that you start together, for example a parallel review or competing hypotheses for a bug.
+
+## Cross-session messaging
+
+Claude Code can also message your other Claude Code sessions. On the same machine messages go over a local socket. Sessions on your other machines and in the cloud are reached through Anthropic's servers, over Remote Control, which needs a claude.ai sign-in.
+
+**Use it** when all your sessions are yours, under one sign-in, and you need nothing beyond the messages.
+
+## Where crosstalk differs
+
+| Aspect | crosstalk |
+|---|---|
+| Where messages go | Through the hub you run: `127.0.0.1` in local mode, or your own server. |
+| Accounts | The hub knows machines, not Claude logins, so sessions under different accounts can be linked. |
+| Who can reach whom | Only peers you linked. Machines are invited with single-use codes and can be revoked. |
+| Offline peers | Messages are stored until acknowledged, then delivered in order. |
+| Shared knowledge | Notes with search across projects; a new session sees the titles of up to 10 practices you promoted, as reference. |
+| Approvals | Permission prompts on your phone through your own Telegram bot, plus `/ask` to start work from there. |
+| Loops | A thread pauses at 20 turns until you resume it. |
+
+## What crosstalk costs you
+
+- **A launcher.** Sessions must be started with `claudex`, which loads crosstalk as a development channel. Claude Code shows a warning to confirm on each launch.
+- **A hub for several machines.** Local mode needs nothing, but linking machines means running a server with a domain.
+- **One more thing to update.** `claudex` updates crosstalk itself, but it is still a third-party plugin, not part of Claude Code.
+
+## Using them together
+
+They do not exclude each other. A `claudex` session can use subagents for its own work and still answer a peer on another machine. Peer messages arrive as untrusted input either way, and permission prompts still decide. See [How it works](/docs/how-it-works/).
+
+---
+
+# crosstalk vs a shared MCP server
+
+Source: https://crosstalk.frontier-labs.in/docs/vs-shared-mcp/
+
+A shared MCP server gives sessions common tools and data. crosstalk adds messages that wake a session, linked scopes, notes and phone approvals.
+
+A common way to let several Claude Code sessions share something is one MCP server that all of them connect to: a notes store, a memory service, a ticket queue. Each session calls its tools when it decides to. crosstalk is also an MCP server, one per session, but it connects them through a hub and uses Claude Code's channel capability to deliver messages.
+
+## The main difference: who starts the turn
+
+An MCP server answers tool calls. It does not start a turn in a session that is waiting for you. A session using a shared server sees new data only when it next calls a tool.
+
+crosstalk's plugin declares the channel capability, so a peer's message is delivered into the receiving session as channel input and wakes it. That is what lets one session ask another a question and get an answer without you typing into the second terminal.
+
+## Side by side
+
+| Aspect | Shared MCP server | crosstalk |
+|---|---|---|
+| Pushes messages into a session | No; sessions poll by calling tools | Yes, through the channel capability |
+| Setup per session | MCP configuration | Plugin install; sessions start with `claudex` |
+| Experimental Claude Code features | None needed | Development channels (a warning to confirm per launch) |
+| Identity and scope | Whatever you build | One token per machine, links you approve, revocation |
+| Shared knowledge | Whatever the server stores | Notes with kinds, tags, visibility and practices |
+| Secret checks | Whatever you build | Likely secrets refused in notes, redacted in approval previews |
+| Approvals on your phone | Whatever you build | With a Telegram bot on your hub |
+| Fits many tools at once | Yes, any data or API | Messaging and notes only |
+
+## When a shared MCP server is the better choice
+
+- You need shared data or an API (a database, a ticket system, documentation), not conversations between sessions.
+- You want to avoid development channels and a custom launcher.
+- You already run an MCP server that does the job.
+
+## When crosstalk fits
+
+- One session needs another to look at its own project and answer.
+- Sessions run on different machines or accounts and should only reach the ones you linked.
+- You want what one project learned to reach the next session in another project, with your approval for each note.
+
+They combine well: a `claudex` session can use any other MCP server alongside crosstalk.
+
+See [How it works](/docs/how-it-works/) for the message path and the [Security model](/docs/security/) for the trust boundaries.

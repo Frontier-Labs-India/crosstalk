@@ -1,0 +1,7 @@
+# Build context for deploy/compose and deploy/fly is the repository root. For builders that ignore the per-Dockerfile
+# Dockerfile.dockerignore files: keep secrets and local state out; keep .git (build-dist packs git HEAD).
+**/.env
+**/node_modules
+.claude
+.superpowers
+dist

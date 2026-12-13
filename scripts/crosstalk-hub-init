@@ -1,0 +1,547 @@
+#!/usr/bin/env bash
+# crosstalk-hub-init: sets up a crosstalk hub on this host with Docker Compose (deploy/compose/) and ends with the first
+# invite and its installer line. Targets (docs/hosting/<target>.md):
+#   sslip      VPS with a public IPv4, no domain: Caddy HTTPS for <ip-with-dashes>.sslip.io
+#   duckdns    VPS with a public IPv4, free <name>.duckdns.org (A record kept current by a timer/cron), Caddy HTTPS
+#   tunnel     no public IP: Cloudflare Tunnel (quick tunnel to try; named tunnel with --domain and a tunnel token)
+#   tailscale  private fleet: HTTPS on this machine's tailnet name via tailscale serve (optional --funnel)
+# tunnel and tailscale publish Caddy on 127.0.0.1 only (compose.loopback.yaml); the terminator provides TLS.
+# Secrets (Telegram bot token, DuckDNS token, tunnel token) come from the environment, stdin ("-") or a silent prompt,
+# are stored 0600 and are never printed. Re-running is safe; --dry-run prints every action and changes nothing.
+set -euo pipefail
+ROOT="$(builtin cd -- "$(dirname -- "$0")/.." >/dev/null && pwd)"
+COMPOSE_DIR="$ROOT/deploy/compose"
+ENV_FILE="$COMPOSE_DIR/.env"
+SYSTEMD_DIR="${SYSTEMD_DIR:-/etc/systemd/system}"
+LOOP_PORT=47880
+
+usage() {
+  cat <<'EOF'
+usage: scripts/crosstalk-hub-init [options]
+  --target sslip|duckdns|tunnel|tailscale   where the hub runs (asked when omitted on a terminal)
+  --domain NAME          duckdns: the subdomain (NAME or NAME.duckdns.org); tunnel: the hostname of a named tunnel
+                         (omit for a quick tunnel); not used by sslip or tailscale
+  --telegram-token -|T   Telegram bot token ("-" reads a line from stdin; or set TG_BOT_TOKEN). Optional
+  --owner-id N           your numeric Telegram user id (with --telegram-token)
+  --duckdns-token -|T    DuckDNS token ("-" = stdin; or DUCKDNS_TOKEN)
+  --tunnel-token -|T     Cloudflare named tunnel token ("-" = stdin; or TUNNEL_TOKEN)
+  --funnel               tailscale: also expose the hub publicly with tailscale funnel
+  --machine NAME         name for the first invite (default laptop)
+  --print-invite         mint and print the first invite even when stdout is not a terminal
+  --no-invite            do not mint the first invite (e.g. from cloud-init, whose output is logged)
+  --ip A.B.C.D           public IPv4 (default: detected from --ip-source)
+  --ip-source URL        what-is-my-IP endpoint (default https://api.ipify.org, or CROSSTALK_IP_SOURCE)
+  --project NAME         compose project name (default crosstalk)
+  --state-dir DIR        where tokens and helper scripts live (default /etc/crosstalk as root, else ~/.config/crosstalk)
+  --http-port P --https-port P   host ports (default 80/443; tunnel/tailscale: 127.0.0.1:47880, loopback only)
+  --tls-internal         Caddy's own CA instead of Let's Encrypt (tests and LANs; clients must trust its root)
+  --yes                  answer yes to confirmations (reconfiguring an existing hub)
+  --dry-run              print every action, change nothing
+Passing a token's value on the command line exposes it to ps and shell history: prefer "-" or the environment.
+EOF
+}
+
+TARGET="" DOMAIN_ARG="" TG_ARG="" OWNER_ID="" DUCK_ARG="" TUNNEL_ARG="" FUNNEL="" MACHINE="laptop" NO_INVITE="" PRINT_INVITE=""
+IP="" IP_SOURCE="${CROSSTALK_IP_SOURCE:-https://api.ipify.org}" PROJECT="crosstalk" STATE_DIR="" HTTP_PORT="" HTTPS_PORT=""
+TLS_INTERNAL="" YES="" DRY=""
+SECRETS=()
+
+say() { local s="$*" x; for x in "${SECRETS[@]+"${SECRETS[@]}"}"; do s="${s//"$x"/***}"; done; printf '%s\n' "$s"; }
+die() { say "error: $1" >&2; exit "${2:-1}"; }
+need_val() { [ $# -ge 2 ] && [ -n "$2" ] || die "$1 needs a value (see --help)" 2; }
+
+while [ $# -gt 0 ]; do
+  arg="$1"; shift
+  case "$arg" in --*=*) set -- "${arg#*=}" "$@"; arg="${arg%%=*}" ;; esac
+  case "$arg" in
+    --target) need_val "$arg" "${1:-}"; TARGET="$1"; shift ;;
+    --domain) need_val "$arg" "${1:-}"; DOMAIN_ARG="$1"; shift ;;
+    --telegram-token) need_val "$arg" "${1:-}"; TG_ARG="$1"; shift ;;
+    --owner-id) need_val "$arg" "${1:-}"; OWNER_ID="$1"; shift ;;
+    --duckdns-token) need_val "$arg" "${1:-}"; DUCK_ARG="$1"; shift ;;
+    --tunnel-token) need_val "$arg" "${1:-}"; TUNNEL_ARG="$1"; shift ;;
+    --machine) need_val "$arg" "${1:-}"; MACHINE="$1"; shift ;;
+    --ip) need_val "$arg" "${1:-}"; IP="$1"; shift ;;
+    --ip-source) need_val "$arg" "${1:-}"; IP_SOURCE="$1"; shift ;;
+    --project) need_val "$arg" "${1:-}"; PROJECT="$1"; shift ;;
+    --state-dir) need_val "$arg" "${1:-}"; STATE_DIR="$1"; shift ;;
+    --http-port) need_val "$arg" "${1:-}"; HTTP_PORT="$1"; shift ;;
+    --https-port) need_val "$arg" "${1:-}"; HTTPS_PORT="$1"; shift ;;
+    --funnel) FUNNEL=1 ;;
+    --no-invite) NO_INVITE=1 ;;
+    --print-invite) PRINT_INVITE=1 ;;
+    --tls-internal) TLS_INTERNAL=1 ;;
+    --yes|-y) YES=1 ;;
+    --dry-run|-n) DRY=1 ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "unknown argument: $arg (see --help)" 2 ;;
+  esac
+done
+# A secret given on the command line is still a secret: never echo it back.
+for v in "$TG_ARG" "$DUCK_ARG" "$TUNNEL_ARG"; do [ -z "$v" ] || [ "$v" = - ] || SECRETS+=("$v"); done
+
+# ---- validation (all before anything is touched) ----
+case "$TARGET" in ""|sslip|duckdns|tunnel|tailscale) ;; *) die "--target must be sslip, duckdns, tunnel or tailscale" 2 ;; esac
+[[ "$PROJECT" =~ ^[a-z0-9][a-z0-9_-]{0,62}$ ]] || die "--project must match ^[a-z0-9][a-z0-9_-]*$" 2
+[[ "$MACHINE" =~ ^[a-z0-9][a-z0-9._@-]{0,62}$ ]] || die "--machine must be a peer name: lowercase letters, digits, . _ @ - (max 63)" 2
+[ -z "$OWNER_ID" ] || [[ "$OWNER_ID" =~ ^[0-9]{1,15}$ ]] || die "--owner-id must be your numeric Telegram user id" 2
+[[ "$IP_SOURCE" =~ ^https?://[^[:space:]]+$ ]] || die "--ip-source must be an http(s) URL" 2
+port_ok() { [[ "$1" =~ ^(127\.0\.0\.1:)?[0-9]{1,5}$ ]] && [ "${1##*:}" -ge 1 ] && [ "${1##*:}" -le 65535 ]; }
+for p in "$HTTP_PORT" "$HTTPS_PORT"; do [ -z "$p" ] || port_ok "$p" || die "ports are N or 127.0.0.1:N (1-65535): $p" 2; done
+if [ -n "$FUNNEL" ] && [ -n "$TARGET" ] && [ "$TARGET" != tailscale ]; then die "--funnel is for --target tailscale" 2; fi
+if [ -n "$DOMAIN_ARG" ] && { [ "$TARGET" = sslip ] || [ "$TARGET" = tailscale ]; }; then
+  die "--domain is not used by --target $TARGET (sslip derives the name from the IP, tailscale uses the tailnet name)" 2
+fi
+
+# ---- helpers ----
+is_root() { [ "$(id -u)" = 0 ]; }
+[ -n "$STATE_DIR" ] || if is_root; then STATE_DIR=/etc/crosstalk; else STATE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/crosstalk"; fi
+[[ "$STATE_DIR" =~ ^/[A-Za-z0-9/._-]+$ ]] || die "--state-dir must be an absolute path of letters, digits and / . _ -" 2
+tty_in() { [ -t 0 ]; }
+# Every change goes through act or write_file, so --dry-run prints it instead.
+act() { if [ -n "$DRY" ]; then local c="$*"; say "+ ${c/#dc /docker compose }"; else "$@"; fi; }
+write_file() { # path mode content
+  local path="$1" mode="$2" content="$3" tmp
+  if [ -n "$DRY" ]; then say "+ write $path (mode $mode):"; say "$(printf '%s' "$content" | sed 's/^/    /')"; return; fi
+  if [ -f "$path" ] && [ "$(cat "$path")" = "$(printf '%s' "$content")" ] && [ "$(stat -c %a "$path")" = "$mode" ]; then
+    say "  unchanged $path"; return
+  fi
+  tmp="$(umask 077 && mktemp "$path.XXXXXX")"
+  printf '%s\n' "$content" > "$tmp"; chmod "$mode" "$tmp"; mv -f "$tmp" "$path"
+  say "  wrote $path (mode $mode)"
+}
+# As root the state dir feeds root's DuckDNS timer and cloudflared unit, so nobody else may be able to change what is in
+# it: no symlink, the real path and every ancestor up to / owned by root and not group/other-writable (a sticky /tmp is
+# not safe either), and nothing inside that is a link, not root's, or group/other-writable. ($EUID is bash's own, so
+# it is root's uid whenever this really runs as root.) Not root: the user's own directory, not a symlink.
+check_state_dir() {
+  [ ! -L "$STATE_DIR" ] || die "$STATE_DIR is a symlink: refusing it as the state dir" 2
+  if ! is_root; then
+    [ ! -e "$STATE_DIR" ] || [ -O "$STATE_DIR" ] || die "$STATE_DIR is not owned by you: refusing it as the state dir" 2
+    return 0
+  fi
+  local p="$STATE_DIR" u m bad
+  while [ ! -e "$p" ]; do p="$(dirname "$p")"; done
+  p="$(realpath "$p")"
+  while :; do
+    read -r u m < <(stat -c '%u %a' "$p")
+    [ "$u" = 0 ] || [ "$u" = "$EUID" ] || die "$p is not owned by root: refusing $STATE_DIR as root's state dir" 2
+    (( (8#$m & 8#022) == 0 )) || die "$p is writable by group or others: refusing $STATE_DIR as root's state dir (use the default /etc/crosstalk)" 2
+    [ "$p" != / ] || break
+    p="$(dirname "$p")"
+  done
+  [ -d "$STATE_DIR" ] || return 0
+  bad="$(find "$STATE_DIR" -mindepth 1 \( -type l -o -perm /022 -o \( ! -uid 0 ! -uid "$EUID" \) \) -print -quit)"
+  [ -z "$bad" ] || die "$bad is a link, not root's own, or writable by group or others: refusing to use $STATE_DIR" 2
+}
+state_dir() {
+  check_state_dir
+  if [ -n "$DRY" ]; then say "+ mkdir -m 0700 $STATE_DIR"; else mkdir -p "$STATE_DIR"; chmod 0700 "$STATE_DIR"; fi
+}
+env_get() { [ -f "$2" ] && sed -n "s/^$1=//p" "$2" | tail -n1 || true; }
+dc() { (builtin cd -- "$COMPOSE_DIR" && docker compose "$@"); }
+has_systemd() { is_root && command -v systemctl >/dev/null && [ -d /run/systemd/system ]; }
+confirm() { # question; --yes says yes, a terminal is asked, anything else is no
+  [ -n "$YES" ] && return 0
+  tty_in || return 1
+  local r; read -rp "$1 [y/N] " r; [[ "$r" =~ ^[Yy] ]]
+}
+# get_secret VAR label flag-value env-value stored-value: flag ("-" = stdin line) > env > stored > silent prompt.
+get_secret() {
+  local var="$1" label="$2" flag="$3" envv="$4" stored="$5" v=""
+  if [ "$flag" = - ]; then IFS= read -r v || true
+  elif [ -n "$flag" ]; then v="$flag"
+  elif [ -n "$envv" ]; then v="$envv"
+  elif [ -n "$stored" ]; then v="$stored"
+  elif tty_in; then read -rsp "$label (input hidden): " v; echo
+  fi
+  v="${v//[[:space:]]/}"
+  [ -z "$v" ] || SECRETS+=("$v")
+  printf -v "$var" '%s' "$v"
+}
+
+# public_ipv4 IP: 0 = public routable, 1 = not an IPv4 address, 2 = private/CGNAT/loopback/link-local, 3 = reserved
+public_ipv4() {
+  [[ "$1" =~ ^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]] || return 1
+  local a="${BASH_REMATCH[1]}" b="${BASH_REMATCH[2]}" c="${BASH_REMATCH[3]}" d="${BASH_REMATCH[4]}"
+  [ "$a" -le 255 ] && [ "$b" -le 255 ] && [ "$c" -le 255 ] && [ "$d" -le 255 ] || return 1
+  if [ "$a" = 10 ] || [ "$a" = 127 ] || { [ "$a" = 100 ] && [ "$b" -ge 64 ] && [ "$b" -le 127 ]; } \
+     || { [ "$a" = 169 ] && [ "$b" = 254 ]; } || { [ "$a" = 172 ] && [ "$b" -ge 16 ] && [ "$b" -le 31 ]; } \
+     || { [ "$a" = 192 ] && [ "$b" = 168 ]; }; then return 2; fi
+  if [ "$a" = 0 ] || [ "$a" -ge 224 ] || { [ "$a" = 192 ] && [ "$b" = 0 ] && { [ "$c" = 0 ] || [ "$c" = 2 ]; }; } \
+     || { [ "$a" = 198 ] && { [ "$b" = 18 ] || [ "$b" = 19 ]; }; } || { [ "$a" = 198 ] && [ "$b" = 51 ] && [ "$c" = 100 ]; } \
+     || { [ "$a" = 203 ] && [ "$b" = 0 ] && [ "$c" = 113 ]; }; then return 3; fi
+  return 0
+}
+# Sets IP (detected unless --ip) and refuses anything that is not a public routable IPv4.
+need_public_ip() {
+  local how="--ip" rc=0
+  if [ -z "$IP" ]; then
+    how="$IP_SOURCE"
+    IP="$(curl -fsS4 --max-time 10 "$IP_SOURCE" 2>/dev/null | tr -d '[:space:]')" || true
+    [ -n "$IP" ] || die "could not detect this host's public IPv4 from $IP_SOURCE; pass --ip A.B.C.D or --ip-source URL"
+  fi
+  public_ipv4 "$IP" || rc=$?
+  case "$rc" in
+    0) ;;
+    1) die "not an IPv4 address (from $how): $IP" 2 ;;
+    2) die "$IP (from $how) is a private, CGNAT, loopback or link-local address: the internet cannot reach it, so no certificate can be issued. Use --target tunnel (Cloudflare Tunnel) or --target tailscale instead." 4 ;;
+    *) die "$IP (from $how) is a reserved or documentation address, not a public one. Use --target tunnel or --target tailscale on a host without a public IPv4." 4 ;;
+  esac
+  local src=""
+  command -v ip >/dev/null && src="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n1)" || true
+  if [ -n "$src" ] && [ "$src" != "$IP" ]; then
+    say "note: this machine's own address is $src and the internet sees $IP. That is normal on clouds with 1:1 NAT"
+    say "      (Oracle, AWS, GCP); behind a home router, ports 80 and 443 must be forwarded here, or use --target tunnel."
+  fi
+}
+
+# ---- preflight ----
+need_cmd() { # name hint
+  command -v "$1" >/dev/null && return 0
+  if [ -n "$DRY" ]; then say "warning: $1 not found ($2)"; return 0; fi
+  die "$1 not found: $2" 5
+}
+need_cmd docker "install Docker Engine with the compose plugin: https://docs.docker.com/engine/install/"
+need_cmd curl "install curl"
+if [ -z "$DRY" ]; then
+  docker compose version >/dev/null 2>&1 || die "docker compose (v2 plugin) is missing: https://docs.docker.com/compose/install/linux/" 5
+  docker info >/dev/null 2>&1 || die "cannot talk to the Docker daemon: run as root or as a member of the docker group" 5
+fi
+[ -f "$COMPOSE_DIR/compose.yaml" ] || die "missing $COMPOSE_DIR/compose.yaml: run this from a crosstalk checkout" 5
+
+# ---- an existing hub on this host is never reconfigured by surprise ----
+PREV_TARGET="$(env_get CROSSTALK_TARGET "$ENV_FILE")"
+# One checkout runs one hub: its deploy/compose/.env is that hub's only settings file (compose.yaml names it crosstalk).
+if [ -f "$ENV_FILE" ]; then
+  PREV_PROJECT="$(env_get COMPOSE_PROJECT_NAME "$ENV_FILE")"; PREV_PROJECT="${PREV_PROJECT:-crosstalk}"
+  [ "$PREV_PROJECT" = "$PROJECT" ] || die "$ENV_FILE belongs to the hub of compose project '$PREV_PROJECT'; one checkout runs one hub. For a separate hub, clone crosstalk again elsewhere and run this there with other ports; to replace '$PREV_PROJECT', run 'docker compose down' in $COMPOSE_DIR and move that .env away first." 3
+fi
+EXISTING=() FOREIGN=()
+[ ! -f "$ENV_FILE" ] || [ -n "$PREV_TARGET" ] || EXISTING+=("a hand-written $ENV_FILE")
+if command -v docker >/dev/null; then
+  [ -z "$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null)" ] || EXISTING+=("compose project '$PROJECT'${PREV_TARGET:+ (set up as $PREV_TARGET)}")
+  others="$(docker ps --filter ancestor=crosstalk-hub:local --format '{{.Label "com.docker.compose.project"}}' 2>/dev/null | grep -vx "$PROJECT" | sort -u | tr '\n' ' ' || true)"
+  [ -z "${others// /}" ] || FOREIGN+=("hub containers of compose project(s): $others")
+fi
+if command -v systemctl >/dev/null && systemctl is-active --quiet claude-cross-hub 2>/dev/null; then
+  FOREIGN+=("the systemd service claude-cross-hub (deploy/install-hub.sh)")
+fi
+EXISTING+=("${FOREIGN[@]+"${FOREIGN[@]}"}")
+# the other hubs the owner already agreed to run alongside (stored in .env): only a change asks again
+ACK="$(printf '%s\n' "${FOREIGN[@]+"${FOREIGN[@]}"}" | cksum | cut -d' ' -f1)"
+
+# ---- questions (only what flags left open, only on a terminal) ----
+if [ -z "$TARGET" ]; then
+  tty_in || die "--target is required when not run on a terminal" 2
+  def="${PREV_TARGET:-sslip}"
+  cat <<EOF
+Where should the hub run?
+  1) sslip      this server has a public IPv4; HTTPS on <ip>.sslip.io, no domain needed
+  2) duckdns    public IPv4 and a free, stable <name>.duckdns.org (needs a DuckDNS token)
+  3) tunnel     no public IP (home, laptop, CGNAT): Cloudflare Tunnel, no open ports
+  4) tailscale  only your own machines, over your tailnet; nothing public
+EOF
+  read -rp "Choose 1-4 or a name [$def]: " r
+  case "${r:-$def}" in 1|sslip) TARGET=sslip ;; 2|duckdns) TARGET=duckdns ;; 3|tunnel) TARGET=tunnel ;; 4|tailscale) TARGET=tailscale ;;
+    *) die "unknown choice: $r" 2 ;; esac
+fi
+if [ ${#EXISTING[@]} -gt 0 ]; then
+  rerun=""
+  # this checkout's wizard already set up this target next to these same other hubs: a re-run is not a surprise
+  [ "$PREV_TARGET" = "$TARGET" ] && [ "$(env_get CROSSTALK_ACK "$ENV_FILE")" = "$ACK" ] && rerun=1
+  if [ -n "$rerun" ]; then
+    say "Re-applying the existing $TARGET setup of compose project '$PROJECT' (safe to repeat)."
+  else
+    say "A crosstalk hub is already set up on this host:"
+    for e in "${EXISTING[@]}"; do say "  - $e"; done
+    [ -n "$DRY" ] || confirm "Reconfigure this host's hub as '$TARGET' (project '$PROJECT', data volume kept)?" \
+      || die "left the existing hub alone. Re-run with --yes to reconfigure it; for a separate hub use a separate checkout (other ports)." 3
+  fi
+fi
+
+PREV_DOMAIN="$(env_get DOMAIN "$ENV_FILE")"
+if [ "$TARGET" = duckdns ] && [ -z "$DOMAIN_ARG" ]; then
+  d="$(env_get DUCKDNS_DOMAIN "$STATE_DIR/duckdns.env")"
+  if [ -z "$d" ] && tty_in; then read -rp "DuckDNS subdomain (the NAME in NAME.duckdns.org): " d; fi
+  [ -n "$d" ] || die "--domain NAME is required for --target duckdns" 2
+  DOMAIN_ARG="$d"
+fi
+if [ "$TARGET" = tunnel ] && [ -z "$DOMAIN_ARG" ] && [ "$PREV_TARGET" != tunnel ] && [ -z "$TUNNEL_ARG" ] && tty_in; then
+  read -rp "Hostname on your Cloudflare domain for a named tunnel (empty = quick tunnel with a random URL, for trying): " DOMAIN_ARG
+fi
+if [ "$TARGET" = tunnel ] && [ -z "$DOMAIN_ARG" ] && [ "$PREV_TARGET" = tunnel ] && [ -f "$STATE_DIR/cloudflared.env" ]; then
+  DOMAIN_ARG="$PREV_DOMAIN"
+fi
+if [ "$TARGET" = tailscale ] && [ -z "$FUNNEL" ] && tty_in && [ -z "$YES" ]; then
+  confirm "Also expose the hub on the public internet with tailscale funnel?" && FUNNEL=1 || true
+fi
+
+# Telegram: optional, both values or neither. Kept from the previous run when not given again.
+OLD_TG="$(env_get TG_BOT_TOKEN "$ENV_FILE")" OLD_OWNER="$(env_get TG_OWNER_ID "$ENV_FILE")"
+[ -z "$OLD_TG" ] || SECRETS+=("$OLD_TG")
+WANT_TG=""
+if [ -n "$TG_ARG$OWNER_ID${TG_BOT_TOKEN:-}" ] || [ -n "$OLD_TG" ]; then WANT_TG=1
+elif tty_in && [ -z "$YES" ] && confirm "Use a Telegram bot for phone approvals and admin (optional)?"; then WANT_TG=1
+  cat <<'EOF'
+  1. In Telegram, open @BotFather, send /newbot, pick a name and a username ending in "bot".
+  2. BotFather replies with the bot token (digits:letters). Paste it below; it is not shown.
+  3. Your numeric user id: message @userinfobot. Then send /start to your new bot once.
+EOF
+fi
+TG_TOKEN=""
+if [ -n "$WANT_TG" ]; then
+  get_secret TG_TOKEN "Telegram bot token" "$TG_ARG" "${TG_BOT_TOKEN:-}" "$OLD_TG"
+  OWNER_ID="${OWNER_ID:-$OLD_OWNER}"
+  if [ -z "$OWNER_ID" ] && tty_in; then read -rp "Your numeric Telegram user id: " OWNER_ID; fi
+  [[ "$TG_TOKEN" =~ ^[0-9]{5,15}:[A-Za-z0-9_-]{30,}$ ]] || die "the Telegram bot token does not look like one from @BotFather (digits:letters)" 2
+  [[ "$OWNER_ID" =~ ^[0-9]{1,15}$ ]] || die "--owner-id (your numeric Telegram user id) is required with a bot token" 2
+fi
+
+# ---- per-target setup: sets DOMAIN, PUBLIC_URL and the compose settings ----
+DOMAIN="" COMPOSE_FILES="compose.yaml" CLIENT_IP_HEADER="" LOOPBACK=""
+case "$TARGET" in tunnel|tailscale) LOOPBACK=1; COMPOSE_FILES="compose.yaml:compose.loopback.yaml" ;; esac
+LOOPBACK_PORT=""
+if [ -n "$LOOPBACK" ]; then
+  # compose.loopback.yaml itself pins the mapping to 127.0.0.1:$LOOPBACK_PORT; only the port is chosen here
+  [ -z "$HTTPS_PORT" ] || die "--https-port is not used by --target $TARGET (TLS is the terminator's)" 2
+  [ -z "$HTTP_PORT" ] || [[ "$HTTP_PORT" == 127.0.0.1:* ]] || die "--target $TARGET serves plain HTTP behind its terminator: --http-port must be 127.0.0.1:N, never public ($HTTP_PORT)" 2
+  [ -z "$TLS_INTERNAL" ] || die "--tls-internal is for sslip/duckdns (tunnel and tailscale bring their own TLS)" 2
+  LOOPBACK_PORT="${HTTP_PORT:-127.0.0.1:$LOOP_PORT}"; LOOPBACK_PORT="${LOOPBACK_PORT##*:}"
+  ORIGIN="http://127.0.0.1:$LOOPBACK_PORT"
+else
+  HTTP_PORT="${HTTP_PORT:-80}" HTTPS_PORT="${HTTPS_PORT:-443}"
+  ORIGIN="http://127.0.0.1:${HTTP_PORT##*:}"
+fi
+
+setup_sslip() {
+  need_public_ip
+  DOMAIN="${IP//./-}.sslip.io"
+}
+
+setup_duckdns() {
+  local name="${DOMAIN_ARG%.duckdns.org}" token
+  name="${name,,}"
+  [[ "$name" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || die "DuckDNS subdomain must be letters, digits and dashes: $DOMAIN_ARG" 2
+  get_secret token "DuckDNS token (from duckdns.org after signing in)" "$DUCK_ARG" "${DUCKDNS_TOKEN:-}" "$(env_get DUCKDNS_TOKEN "$STATE_DIR/duckdns.env")"
+  [[ "$token" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || die "the DuckDNS token must be the UUID shown on duckdns.org" 2
+  need_public_ip
+  DOMAIN="$name.duckdns.org"
+  state_dir
+  write_file "$STATE_DIR/duckdns.env" 600 "DUCKDNS_DOMAIN=$name
+DUCKDNS_TOKEN=$token"
+  # The updater: the token goes to curl on stdin (-K -), never on its command line. No ip= means "the address this
+  # request comes from", which follows a changing IP.
+  write_file "$STATE_DIR/duckdns-update.sh" 700 "#!/bin/sh
+# Updates the DuckDNS A record of this crosstalk hub (written by crosstalk-hub-init). Optional \$1: the IPv4 to set.
+set -eu
+. '$STATE_DIR/duckdns.env'
+r=\"\$(printf 'url = \"https://www.duckdns.org/update?domains=%s&token=%s&ip=%s\"\\n' \"\$DUCKDNS_DOMAIN\" \"\$DUCKDNS_TOKEN\" \"\${1:-}\" | curl -fsS4 --max-time 30 -K -)\"
+[ \"\$r\" = OK ] || { echo \"duckdns update failed: \$r\" >&2; exit 1; }"
+  say "Updating $DOMAIN -> $IP at DuckDNS"
+  if [ -z "$DRY" ]; then "$STATE_DIR/duckdns-update.sh" "$IP" || die "DuckDNS refused the update (wrong token, or the subdomain is not yours?)"; else say "+ $STATE_DIR/duckdns-update.sh $IP"; fi
+  if has_systemd; then
+    write_file "$SYSTEMD_DIR/crosstalk-duckdns.service" 644 "[Unit]
+Description=Update the crosstalk hub's DuckDNS record
+Wants=network-online.target
+After=network-online.target
+[Service]
+Type=oneshot
+ExecStart=$STATE_DIR/duckdns-update.sh"
+    write_file "$SYSTEMD_DIR/crosstalk-duckdns.timer" 644 "[Unit]
+Description=Update the crosstalk hub's DuckDNS record every 5 minutes
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+[Install]
+WantedBy=timers.target"
+    act systemctl daemon-reload
+    act systemctl enable --now crosstalk-duckdns.timer
+  else
+    local line="*/5 * * * * $STATE_DIR/duckdns-update.sh >/dev/null 2>&1 # crosstalk-duckdns"
+    if [ -n "$DRY" ]; then say "+ crontab: $line"
+    elif ! crontab -l 2>/dev/null | grep -qxF "$line"; then
+      { crontab -l 2>/dev/null | grep -v '# crosstalk-duckdns$' || true; echo "$line"; } | crontab -
+      say "  added the DuckDNS update to your crontab (every 5 minutes)"
+    fi
+  fi
+  [ -n "$DRY" ] && return
+  local wait="${CROSSTALK_DNS_TIMEOUT:-300}" t=0 got=""
+  say "Waiting for $DOMAIN to resolve to $IP (up to ${wait}s)"
+  while :; do
+    got="$(getent ahostsv4 "$DOMAIN" 2>/dev/null | awk '{print $1; exit}')" || true
+    [ "$got" = "$IP" ] && break
+    [ "$t" -lt "$wait" ] || die "$DOMAIN resolves to '${got:-nothing}', not $IP, after ${wait}s; re-run later (the record is set)"
+    sleep 5; t=$((t + 5))
+  done
+}
+
+start_bg() { # name logfile cmd...: a detached process with a pid file in the state dir
+  local name="$1" log="$2"; shift 2
+  if [ -n "$DRY" ]; then say "+ nohup $* > $log &"; return; fi
+  : > "$log"; chmod 600 "$log"
+  nohup "$@" </dev/null >"$log" 2>&1 &
+  echo $! > "$STATE_DIR/$name.pid"
+  disown 2>/dev/null || true
+}
+# a live pid that is cloudflared (a pid file can outlive a reboot and its pid be reused by anything)
+alive() { [ -f "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null && tr '\0' ' ' < "/proc/$(cat "$1")/cmdline" 2>/dev/null | grep -q cloudflared; }
+
+setup_tunnel() {
+  need_cmd cloudflared "install it from https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/"
+  CLIENT_IP_HEADER=CF-Connecting-IP
+  state_dir
+  if [ -n "$DOMAIN_ARG" ]; then
+    [[ "$DOMAIN_ARG" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]] || die "--domain must be a host name on your Cloudflare zone: $DOMAIN_ARG" 2
+    local token cf
+    get_secret token "Cloudflare tunnel token (Zero Trust > Networks > Tunnels > your tunnel > install command)" "$TUNNEL_ARG" "${TUNNEL_TOKEN:-}" "$(env_get TUNNEL_TOKEN "$STATE_DIR/cloudflared.env")"
+    [[ "$token" =~ ^[A-Za-z0-9+/_=-]{40,}$ ]] || die "a named tunnel needs its token (--tunnel-token -, or TUNNEL_TOKEN)" 2
+    DOMAIN="$DOMAIN_ARG"
+    write_file "$STATE_DIR/cloudflared.env" 600 "TUNNEL_TOKEN=$token"
+    cf="$(command -v cloudflared || echo /usr/local/bin/cloudflared)"
+    if has_systemd; then
+      write_file "$SYSTEMD_DIR/crosstalk-cloudflared.service" 644 "[Unit]
+Description=Cloudflare Tunnel for the crosstalk hub
+Wants=network-online.target
+After=network-online.target
+[Service]
+EnvironmentFile=$STATE_DIR/cloudflared.env
+ExecStart=$cf tunnel --no-autoupdate run
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=multi-user.target"
+      act systemctl daemon-reload
+      act systemctl enable --now crosstalk-cloudflared.service
+    elif alive "$STATE_DIR/cloudflared.pid"; then say "  cloudflared already running"
+    else
+      say "note: no systemd here; cloudflared runs in the background until reboot (re-run this to start it again)"
+      start_bg cloudflared "$STATE_DIR/cloudflared.log" env -u TUNNEL_TOKEN sh -c ". '$STATE_DIR/cloudflared.env'; export TUNNEL_TOKEN; exec '$cf' tunnel --no-autoupdate run"
+    fi
+    say "In the Cloudflare dashboard (Zero Trust > Networks > Tunnels > your tunnel > Public Hostname), route"
+    say "  $DOMAIN  ->  service HTTP  127.0.0.1:$LOOPBACK_PORT"
+  else
+    local log="$STATE_DIR/cloudflared-quick.log" t=0
+    if [ -n "$DRY" ]; then DOMAIN="<random>.trycloudflare.com"; start_bg cloudflared-quick "$log" cloudflared tunnel --no-autoupdate --url "$ORIGIN"; return; fi
+    if alive "$STATE_DIR/cloudflared-quick.pid" && grep -qo 'https://[a-z0-9-]*\.trycloudflare\.com' "$log"; then
+      say "  quick tunnel already running"
+    else
+      start_bg cloudflared-quick "$log" cloudflared tunnel --no-autoupdate --url "$ORIGIN"
+    fi
+    while :; do
+      DOMAIN="$(grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' "$log" 2>/dev/null | head -n1 | sed 's|https://||')" || true
+      [ -z "$DOMAIN" ] || break
+      [ "$t" -lt "${CROSSTALK_TUNNEL_WAIT:-30}" ] || die "cloudflared printed no trycloudflare.com URL; see $log"
+      sleep 1; t=$((t + 1))
+    done
+    say "warning: a quick tunnel is for trying only: its URL changes whenever cloudflared restarts, which breaks every"
+    say "         installed machine. For a lasting hub use a named tunnel: --domain hub.your-domain --tunnel-token -"
+  fi
+}
+
+setup_tailscale() {
+  need_cmd tailscale "install it from https://tailscale.com/download and run: tailscale up"
+  CLIENT_IP_HEADER=X-Forwarded-For
+  local st name certs
+  st="$(tailscale status --json 2>/dev/null)" || st=""
+  if [ -z "$st" ] && [ -n "$DRY" ]; then DOMAIN="<this-machine>.<tailnet>.ts.net"; return; fi
+  printf '%s' "$st" | grep -q '"BackendState": *"Running"' || die "tailscale is not connected: run 'tailscale up' first" 5
+  name="$(printf '%s' "$st" | awk '/"Self":/{s=1} s && /"DNSName":/{gsub(/.*"DNSName": *"|\.?",?[[:space:]]*$/,""); print; exit}')"
+  [[ "$name" =~ ^[A-Za-z0-9.-]+\.ts\.net$ ]] || die "could not read this machine's tailnet name (MagicDNS on?) from tailscale status" 5
+  certs="$(printf '%s' "$st" | tr -d '\n' | sed -n 's/.*"CertDomains": *\(\[[^]]*\]\|null\).*/\1/p')"
+  case "$certs" in ""|null|"[]") die "HTTPS certificates are off for your tailnet: enable MagicDNS and HTTPS Certificates at https://login.tailscale.com/admin/dns, then re-run" 5 ;; esac
+  DOMAIN="$name"
+}
+
+case "$TARGET" in
+  sslip) setup_sslip ;; duckdns) setup_duckdns ;; tunnel) setup_tunnel ;; tailscale) setup_tailscale ;;
+esac
+
+PORT_SUFFIX=""
+[ -n "$LOOPBACK" ] || [ "${HTTPS_PORT##*:}" = 443 ] || PORT_SUFFIX=":${HTTPS_PORT##*:}"
+PUBLIC_URL="https://$DOMAIN$PORT_SUFFIX"
+
+# ---- compose .env (0600: it holds the bot token). Kept keys are what compose.yaml reads. ----
+if [ -f "$ENV_FILE" ] && [ -z "$PREV_TARGET" ]; then
+  state_dir  # the backup stays out of the build context (Dockerfile.dockerignore skips only .env)
+  act cp -p "$ENV_FILE" "$STATE_DIR/compose.env.bak"
+  say "  kept your previous settings in $STATE_DIR/compose.env.bak"
+fi
+write_file "$ENV_FILE" 600 "# Written by scripts/crosstalk-hub-init; re-run it to change these (hand edits are replaced).
+CROSSTALK_TARGET=$TARGET
+CROSSTALK_ACK=$ACK
+COMPOSE_PROJECT_NAME=$PROJECT
+COMPOSE_FILE=$COMPOSE_FILES
+DOMAIN=$DOMAIN
+PUBLIC_URL=$PUBLIC_URL
+HTTP_PORT=$HTTP_PORT
+HTTPS_PORT=$HTTPS_PORT
+LOOPBACK_PORT=$LOOPBACK_PORT
+CADDY_TLS=${TLS_INTERNAL:+tls internal}
+CLIENT_IP_HEADER=$CLIENT_IP_HEADER
+TRUSTED_PROXIES=${LOOPBACK:+private_ranges}
+TG_BOT_TOKEN=$TG_TOKEN
+TG_OWNER_ID=${TG_TOKEN:+$OWNER_ID}"
+
+say "Starting the hub (project '$PROJECT'; the first build takes a few minutes)"
+act dc config -q
+act dc up -d --build --wait --wait-timeout "${CROSSTALK_WAIT_TIMEOUT:-300}"
+
+if [ "$TARGET" = tailscale ]; then
+  if [ -n "$FUNNEL" ]; then act tailscale funnel --bg "$ORIGIN"; else act tailscale serve --bg "$ORIGIN"; fi
+fi
+
+ok=""
+if [ -z "$DRY" ]; then
+  k=()
+  # tls internal is a local test: check through loopback, accepting Caddy's own CA
+  [ -z "$TLS_INTERNAL" ] || k=(-k --resolve "$DOMAIN:${HTTPS_PORT##*:}:127.0.0.1")
+  for _ in $(seq "${CROSSTALK_HEALTH_TRIES:-24}"); do
+    if curl -fsS "${k[@]+"${k[@]}"}" --max-time 10 -o /dev/null "$PUBLIC_URL/v1/health" 2>/dev/null; then ok=1; break; fi
+    sleep "${CROSSTALK_HEALTH_SLEEP:-5}"
+  done
+  if [ -n "$ok" ]; then say "Hub is up at $PUBLIC_URL"
+  else say "warning: $PUBLIC_URL/v1/health did not answer from here yet (certificate still being issued, a firewall,"
+    say "         or this host cannot reach its own public address). Check: docker compose logs caddy hub"
+  fi
+fi
+
+D="$COMPOSE_DIR"
+cat <<EOF
+
+crosstalk hub: $PUBLIC_URL   (target $TARGET, compose project $PROJECT, settings in $ENV_FILE)
+Admin:   cd $D && docker compose exec hub crossctl-admin <command>   (invite NAME, peers, link A B, revoke NAME)
+Update:  git pull && cd $D && docker compose up -d --build
+Back up the data volume (a consistent online copy of hub.db; keep it private, it holds peer credentials):
+  cd $D && (umask 077; docker compose exec -T hub bun -e 'const fs = require("fs"); new (require("bun:sqlite").Database)("/data/hub.db").exec("VACUUM INTO \"/tmp/b.db\""); process.stdout.write(fs.readFileSync("/tmp/b.db")); fs.rmSync("/tmp/b.db")' > ~/crosstalk-hub-\$(date +%F).db)
+  (or stop the hub and archive the volume ${PROJECT}_hub-data)
+Move later: run this wizard on the new host, then on each machine, in its project:
+  crossctl connect https://<new-hub> <code> --name <peer>    (code from the new hub's: crossctl-admin invite <peer>)
+EOF
+if [ -z "$TG_TOKEN" ]; then
+  cat <<'EOF'
+Telegram (optional, add any time): create a bot with @BotFather (/newbot), get your numeric id from @userinfobot, then
+  re-run with: --telegram-token - --owner-id <id>   (paste the token on stdin; it is never printed)
+EOF
+fi
+if [ "$TARGET" = tailscale ]; then
+  if [ -n "$FUNNEL" ]; then say "Anyone can reach $PUBLIC_URL through tailscale funnel. Stop: tailscale funnel reset"
+  else say "Only machines on your tailnet can reach $PUBLIC_URL. Stop: tailscale serve reset"; fi
+fi
+
+INVITE_CMD="cd $D && docker compose exec hub crossctl-admin invite $MACHINE"
+if [ -n "$DRY" ] && [ -z "$NO_INVITE" ]; then
+  say "+ docker compose exec -T hub crossctl-admin invite $MACHINE"
+  say "(dry run: nothing was changed)"
+elif [ -n "$NO_INVITE" ]; then
+  say "First invite: $INVITE_CMD"
+elif [ -z "$ok" ]; then
+  say "No invite minted while the hub does not answer at $PUBLIC_URL. Once it does: $INVITE_CMD"
+elif ! [ -t 1 ] && [ -z "$PRINT_INVITE" ]; then
+  # an invite is a credential: it goes to the owner's terminal, not into a pipe or a log
+  say "Output is not a terminal, so no invite was minted. On a terminal: $INVITE_CMD   (or re-run with --print-invite)"
+else
+  say ""
+  say "First invite, for '$MACHINE' (single use, 10 minutes; shown only here):"
+  dc exec -T hub crossctl-admin invite "$MACHINE" || say "no invite minted (is '$MACHINE' already enrolled? try: docker compose exec hub crossctl-admin invite <other-name>)"
+fi

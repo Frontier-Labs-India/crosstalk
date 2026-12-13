@@ -1,0 +1,37 @@
+[Unit]
+Description=claude-cross hub backup: send the encrypted copy to the owner on Telegram
+# The timer starts this unit; it pulls in the backup first and runs only if the backup succeeded.
+Requires=claude-cross-backup.service
+After=claude-cross-backup.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Its own throwaway user, never the hub's: it holds the bot token but can read neither hub.db nor the plaintext
+# backups (0600). It reads the encrypted copy (0640, group claude-cross) through the group.
+DynamicUser=yes
+SupplementaryGroups=claude-cross
+# TG_BOT_TOKEN and TG_OWNER_ID; read by systemd as root, as for the hub. "-": no file, the script skips cleanly.
+EnvironmentFile=-/etc/claude-cross/hub.env
+# The script's test knobs are never taken from hub.env (a stray TG_API would redirect the token).
+UnsetEnvironment=TG_API BACKUP_DIR BACKUP_DB BACKUP_PUB BACKUP_DATE BACKUP_TG_MAX_BYTES BACKUP_TG_TRIES BACKUP_TG_DELAY
+# Only to tell "no key, plain backups by choice" (quiet) from "the encrypted backup is missing" (alert).
+TemporaryFileSystem=/etc/claude-cross:ro
+BindReadOnlyPaths=-/etc/claude-cross/backup.pub
+ExecStart=/opt/claude-cross-hub/deploy/backup-upload.sh
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+CapabilityBoundingSet=
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+InaccessiblePaths=-/var/lib/claude-cross
+ReadOnlyPaths=/var/backups/claude-cross
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

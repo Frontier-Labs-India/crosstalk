@@ -2,6 +2,10 @@ import { Database } from "bun:sqlite";
 
 export type Db = Database;
 
+// Playbook record columns. tier: NULL is a candidate, else 'standard' or 'deprecated'; only commands.ts writes it (R30).
+const PLAYBOOK_COLS: [string, string][] = [["domain", "TEXT"], ["slot", "TEXT"], ["meta", "TEXT"], ["tier", "TEXT"], ["parent", "INT"],
+  ["lineage", "INT"], ["version", "INT DEFAULT 1"], ["why_better", "TEXT"], ["evidence", "TEXT"], ["rejected_at", "INT"]];
+
 // AUTOINCREMENT: a purged approval's id is never reused, so an old Telegram button cannot name a newer request.
 const APPROVALS = `id INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT, peer TEXT, tool_name TEXT, description TEXT,
   input_preview TEXT, created_at INT, expires_at INT, verdict TEXT, tg_message_id INT, conn_id TEXT`;
@@ -23,7 +27,8 @@ CREATE INDEX IF NOT EXISTS messages_to ON messages(to_peer, acked_at);
 CREATE INDEX IF NOT EXISTS messages_from ON messages(from_peer, created_at);
 CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread_id);
 CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY AUTOINCREMENT, author TEXT, project TEXT, kind TEXT, title TEXT, body TEXT,
-  tags TEXT, visibility TEXT, supersedes INT, superseded_by INT, uses INT DEFAULT 0, created_at INT, updated_at INT);
+  tags TEXT, visibility TEXT, supersedes INT, superseded_by INT, uses INT DEFAULT 0, created_at INT, updated_at INT,
+  ${PLAYBOOK_COLS.map(([c, t]) => `${c} ${t}`).join(", ")});
 CREATE INDEX IF NOT EXISTS notes_author ON notes(author, created_at);
 CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(title, body, tags, content='notes', content_rowid='id');
 CREATE TRIGGER IF NOT EXISTS notes_ai AFTER INSERT ON notes BEGIN
@@ -36,6 +41,29 @@ CREATE TRIGGER IF NOT EXISTS notes_au AFTER UPDATE OF title,body,tags ON notes B
   INSERT INTO notes_fts(notes_fts,rowid,title,body,tags) VALUES('delete',old.id,old.title,old.body,old.tags);
   INSERT INTO notes_fts(rowid,title,body,tags) VALUES(new.id,new.title,new.body,new.tags);
 END;
+-- One outcome per peer per record (the latest wins); one open staged batch per peer.
+CREATE TABLE IF NOT EXISTS outcomes(note_id INT, peer TEXT, project TEXT, outcome TEXT, detail TEXT, created_at INT, PRIMARY KEY(note_id, peer));
+CREATE INDEX IF NOT EXISTS outcomes_peer ON outcomes(peer, created_at);
+CREATE TABLE IF NOT EXISTS staged(peer TEXT PRIMARY KEY, id TEXT, records TEXT, created_at INT, expires_at INT);
+`;
+
+// Run after the notes ALTERs: these index columns an older database gains only there.
+const POST_SCHEMA = `
+CREATE UNIQUE INDEX IF NOT EXISTS notes_standard_slot ON notes(slot) WHERE tier='standard';
+CREATE INDEX IF NOT EXISTS notes_lineage ON notes(lineage);
+CREATE INDEX IF NOT EXISTS notes_slot ON notes(slot);
+`;
+
+// Lineage of rows that predate it: a root has no predecessor or a dangling one (left by /unpublish); version is depth + 1.
+// A row on no chain from a root (a cycle, never written by the hub) becomes its own root.
+const BACKFILL = `
+WITH RECURSIVE chain(id, root, depth) AS (
+  SELECT id, id, 0 FROM notes WHERE supersedes IS NULL OR supersedes NOT IN (SELECT id FROM notes)
+  UNION ALL
+  SELECT n.id, c.root, c.depth + 1 FROM notes n JOIN chain c ON n.supersedes = c.id
+)
+UPDATE notes SET lineage = chain.root, version = chain.depth + 1 FROM chain WHERE chain.id = notes.id AND notes.lineage IS NULL;
+UPDATE notes SET lineage = id, version = 1 WHERE lineage IS NULL;
 `;
 
 export function openDb(path: string): Db {
@@ -59,6 +87,10 @@ function migrate(db: Db) {
     if (!cols.includes("kind")) db.run("ALTER TABLE invites ADD COLUMN kind TEXT DEFAULT 'rotate'"); // older bound codes were rotations
     const auditCols = (db.query("PRAGMA table_info(audit)").all() as { name: string }[]).map((c) => c.name);
     if (!auditCols.includes("actor")) db.run("ALTER TABLE audit ADD COLUMN actor TEXT");
+    const noteCols = (db.query("PRAGMA table_info(notes)").all() as { name: string }[]).map((c) => c.name);
+    for (const [c, t] of PLAYBOOK_COLS) if (!noteCols.includes(c)) db.run(`ALTER TABLE notes ADD COLUMN ${c} ${t}`);
+    db.exec(POST_SCHEMA);
+    db.exec(BACKFILL);
     // R24: "hub" is the reserved announcement sender; a peer that predates the reservation loses its token.
     const now = Date.now();
     if (db.query("UPDATE peers SET revoked_at=? WHERE name='hub' AND revoked_at IS NULL").run(now).changes) audit(db, now, "hub", "hub_reserved_revoked");

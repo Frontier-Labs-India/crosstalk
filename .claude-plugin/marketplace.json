@@ -1,10 +1,14 @@
 {
   "name": "crosstalk",
-  "owner": { "name": "crosstalk" },
+  "owner": {
+    "name": "Frontier Labs",
+    "url": "https://crosstalk.frontier-labs.in"
+  },
+  "description": "crosstalk: Claude Code sessions on different machines message each other, share notes and ask you before anything risky, through a hub you own.",
   "plugins": [
     {
       "name": "crosstalk",
-      "description": "Messaging between Claude Code sessions on different machines.",
+      "description": "Messaging between Claude Code sessions on different machines, through a hub you own.",
       "source": "./plugin"
     },
     {

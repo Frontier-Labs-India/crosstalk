@@ -2,7 +2,7 @@
 import { openDb } from "./db";
 import { runCommand } from "./commands";
 
-const USAGE = "usage: admin invite [peer]|rotate peer|link a b|unlink a b|revoke peer|peers|notes|thread resume id|announce text|ask peer text|promote note-id|unpublish note-id|note-visibility note-id private|linked|all|peer set peer max-visibility private|linked|all";
+const USAGE = "usage: admin invite [peer]|rotate peer|link a b|unlink a b|revoke peer|peers|notes|thread resume id|announce text|ask peer text|promote note-id|unpublish note-id|note-visibility note-id private|linked|all|peer set peer max-visibility private|linked|all|promote note-id [slot]|deprecate note-id|reject note-id|slot note-id slot|slot-rename old new|standards [domain]|candidates|show note-id|diff note-id [other-id]|digest";
 let [cmd = "", ...args] = process.argv.slice(2);
 // Existing argument forms: "thread resume <id>" and "peer set <p> max-visibility <v>".
 if (cmd === "thread") {

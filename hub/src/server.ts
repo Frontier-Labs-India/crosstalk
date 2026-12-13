@@ -1,12 +1,16 @@
 import type { ServerWebSocket } from "bun";
-import { CLOSE_REVOKED, CLOSE_SUPERSEDED, CLOSE_TOO_MANY, MAX_TAGS, NOTE_TAG, parseClientFrame, type ClientFrame, type ErrCode, type HubFrame } from "../../protocol/frames";
+import { CAP_PLAYBOOK, CLOSE_REVOKED, CLOSE_SUPERSEDED, CLOSE_TOO_MANY, CONN_BYTES_PER_MIN, MAX_FRAME_BYTES, MAX_STAGE_FRAME_BYTES, MAX_TAGS, NOTE_TAG, parseClientFrame, type ClientFrame, type ErrCode, type HubFrame } from "../../protocol/frames";
 import { audit, type Db } from "./db";
 import { authenticate, enroll, isActive } from "./auth";
 import { deliverQueued, messageHandlers, pushUndelivered, retryAsks } from "./messages";
 import { permReq, type TelegramApi } from "./approvals";
 import { noteHandlers, recall } from "./notes";
+import { playbookHandlers, recallStandards } from "./playbook";
 
 type WsData = { peer: string; connId: string; ip: string; counted?: boolean };
+// Bytes a peer sent in the current and the previous minute window: the byte budget. Kept per peer, so a reconnect
+// does not reset it.
+type Rate = { start: number; cur: number; prev: number };
 type Sock = ServerWebSocket<WsData>;
 
 export type Conns = {
@@ -18,12 +22,23 @@ export type Conns = {
 export type HubCtx = { db: Db; conns: Conns; now: () => number; tg?: TelegramApi; ownerId?: number; onAskReply?: (peer: string, thread: string, body: string, id: string) => unknown };
 export type Handler = (ctx: HubCtx, peer: string, frame: ClientFrame) => void | Promise<void>;
 
-export const handlers: Partial<Record<ClientFrame["t"], Handler>> = { ...messageHandlers, ...noteHandlers, perm_req: permReq };
+export const handlers: Partial<Record<ClientFrame["t"], Handler>> = { ...messageHandlers, ...noteHandlers, ...playbookHandlers, perm_req: permReq };
 export const onConnect: ((ctx: HubCtx, peer: string) => void)[] = [deliverQueued];
 
 const errFrame = (ref: string, error: ErrCode, detail: string): HubFrame => ({ v: 1, t: "result", ref, ok: false, error, detail });
 const json = (o: unknown, status = 200) => Response.json(o, { status });
 const MAX_ENROLL_BYTES = 4096;
+const STAGE_PREFIX = /^\{"v":1,"t":"note_stage"[,}]/;
+// Sliding-window estimate of the bytes received in the last minute: the previous window weighted by its overlap, plus
+// the current one. Counts every frame, refused ones included, so a flood stays refused.
+function overBudget(rates: Map<string, Rate>, peer: string, size: number, t: number): boolean {
+  let r = rates.get(peer);
+  if (!r) rates.set(peer, (r = { start: t, cur: 0, prev: 0 }));
+  const windows = Math.floor((t - r.start) / 60_000);
+  if (windows > 0) { r.prev = windows === 1 ? r.cur : 0; r.cur = 0; r.start += windows * 60_000; }
+  r.cur += size;
+  return r.prev * (1 - (t - r.start) / 60_000) + r.cur > CONN_BYTES_PER_MIN;
+}
 const bearerPeer = (db: Db, req: Request): string | null => {
   const m = /^Bearer (\S+)$/.exec(req.headers.get("authorization") ?? "");
   return m ? authenticate(db, m[1]!) : null;
@@ -49,6 +64,7 @@ export function startHub(opts: { db: Db; port: number; hostname?: string; now?: 
   const now = opts.now ?? Date.now;
   const map = new Map<string, Sock>();
   const perIp = new Map<string, number>();
+  const rates = new Map<string, Rate>();
   const maxPerIp = opts.maxConnsPerIp ?? MAX_CONNS_PER_IP;
   const conns: Conns = {
     get: (p) => map.get(p),
@@ -61,7 +77,10 @@ export function startHub(opts: { db: Db; port: number; hostname?: string; now?: 
   const ctx: HubCtx = { db, conns, now, tg: opts.telegram, ownerId: opts.ownerId, onAskReply: opts.onAskReply };
 
   // R23: queued rows (e.g. admin announcements written by another process) reach live sessions without IPC.
-  const tick = () => { try { pushUndelivered(ctx); retryAsks(ctx); } catch (e) { console.error("tick", e); } };
+  const tick = () => {
+    try { pushUndelivered(ctx); retryAsks(ctx); } catch (e) { console.error("tick", e); }
+    for (const [p, r] of rates) if (now() - r.start >= 120_000) rates.delete(p); // idle two windows: nothing left to weigh
+  };
   const timer = setInterval(tick, opts.pushIntervalMs ?? PUSH_INTERVAL_MS);
 
   const server = Bun.serve<WsData>({
@@ -95,7 +114,7 @@ export function startHub(opts: { db: Db; port: number; hostname?: string; now?: 
         const peer = bearerPeer(db, req);
         if (!peer) return new Response("unauthorized", { status: 401 });
         const tags = (url.searchParams.get("tags") ?? "").split(",").filter((t) => NOTE_TAG.test(t)).slice(0, MAX_TAGS);
-        return json({ notes: recall(db, peer, tags) });
+        return json({ notes: recall(db, peer, tags), standards: recallStandards(db, peer, tags), caps: [CAP_PLAYBOOK] });
       }
       if (url.pathname === "/v1/ws") {
         if (req.headers.has("origin")) return new Response("forbidden", { status: 403 });
@@ -108,7 +127,7 @@ export function startHub(opts: { db: Db; port: number; hostname?: string; now?: 
       return new Response("not found", { status: 404 });
     },
     websocket: {
-      maxPayloadLength: 131072,
+      maxPayloadLength: MAX_STAGE_FRAME_BYTES, // only note_stage may use it; every other type is held to MAX_FRAME_BYTES below
       idleTimeout: 120,
       sendPings: true,
       open(ws) {
@@ -121,6 +140,7 @@ export function startHub(opts: { db: Db; port: number; hostname?: string; now?: 
         ws.data.counted = true;
         map.set(peer, ws);
         old?.close(CLOSE_SUPERSEDED, "superseded");
+        ws.send(JSON.stringify({ v: 1, t: "hello", caps: [CAP_PLAYBOOK] } satisfies HubFrame)); // before any queued message
         for (const f of onConnect) try { f(ctx, peer); } catch (e) { console.error("onConnect", e); }
       },
       async message(ws, raw) {
@@ -128,13 +148,14 @@ export function startHub(opts: { db: Db; port: number; hostname?: string; now?: 
         if (map.get(peer) !== ws) return; // superseded socket
         if (!isActive(db, peer)) return void ws.close(CLOSE_REVOKED, "revoked");
         const text = typeof raw === "string" ? raw : null;
+        const size = text === null ? raw.byteLength : Buffer.byteLength(text, "utf8");
+        if (overBudget(rates, peer, size, now())) return void ws.send(JSON.stringify(errFrame("", "rate_limited", "too much data; slow down")));
+        // Only note_stage may exceed MAX_FRAME_BYTES. Checked on the prefix the plugin writes, so an oversized frame of any
+        // other type is refused without a parse.
+        if (size > MAX_FRAME_BYTES && !(text !== null && STAGE_PREFIX.test(text.slice(0, 64))))
+          return void ws.send(JSON.stringify(errFrame("", "too_large", `frame exceeds ${MAX_FRAME_BYTES} bytes`)));
         const f = text === null ? ({ error: "bad_frame", detail: "binary" } as const) : parseClientFrame(text);
-        if ("error" in f) {
-          let ref = "";
-          try { const r = JSON.parse(text ?? "")?.ref; if (typeof r === "string") ref = r; } catch {}
-          ws.send(JSON.stringify(errFrame(ref, "bad_frame", f.detail)));
-          return;
-        }
+        if ("error" in f) return void ws.send(JSON.stringify(errFrame(("ref" in f && f.ref) || "", "bad_frame", f.detail)));
         const h = handlers[f.t];
         if (!h) {
           ws.send(JSON.stringify(errFrame("ref" in f ? f.ref : "", "bad_frame", "unsupported")));

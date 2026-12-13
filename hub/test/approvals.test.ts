@@ -9,7 +9,7 @@ import { fetchTelegram, pollTelegram } from "../src/telegram";
 const OWNER = 42;
 const calls: any[] = [];
 const tg: TelegramApi = {
-  async send(text, id) { calls.push({ m: "send", text, id }); return 900 + id; },
+  async send(text, id, extra) { calls.push({ m: "send", text, id, extra }); return 900 + id; },
   async edit(mid, text) { calls.push({ m: "edit", mid, text }); },
   async answerCallback(id, text) { calls.push({ m: "answer", id, text }); },
   async say(text, _n, _kb, effect) { calls.push({ m: "say", text, effect }); if (text.includes("boom")) throw new Error("x"); return 1; },
@@ -26,7 +26,7 @@ async function connect(name: string) {
   const ws = new WebSocket(`ws://127.0.0.1:${hub.port}/v1/ws`, { headers: { Authorization: `Bearer ${tokens[name]}` } } as any);
   open.push(ws);
   const msgs: any[] = [];
-  ws.onmessage = (e) => msgs.push(JSON.parse(String(e.data)));
+  ws.onmessage = (e) => { const f = JSON.parse(String(e.data)); if (f.t !== "hello") msgs.push(f); }; // the hub's hello on connect
   await new Promise((r) => (ws.onopen = r));
   return { ws, msgs };
 }
@@ -359,4 +359,147 @@ test("telegram calls time out: 15s for sends, 40s for the long poll", async () =
   const ms = t.mock.calls.map((c) => c[0]);
   f.mockRestore(); t.mockRestore();
   expect(ms).toEqual([15000, 15000, 15000, 40000]);
+});
+
+// ---- batch cards (Task 8) ----
+const PUBLISH_NOTES = "mcp__plugin_crosstalk_crosstalk__publish_notes";
+const DEC_META = { choice: "c", context: "x", consequences: "y", revisit_if: "z", alternatives: [], status: "accepted" };
+const dec = (o: any = {}) => ({ kind: "decision", title: "t", body: "b", tags: [], domain: "backend", meta: DEC_META, ...o });
+async function stageVia(a: { ws: WebSocket; msgs: any[] }, records: any[]) {
+  const ref = `st${Math.random()}`;
+  a.ws.send(JSON.stringify({ v: 1, t: "note_stage", ref, records }));
+  await until(() => a.msgs.some((m) => m.ref === ref));
+  return a.msgs.find((m) => m.ref === ref);
+}
+const sends = () => calls.filter((c) => c.m === "send");
+
+test("batch card lists all 10 records with sizes and first body line within 4000 chars", async () => {
+  db.run("DELETE FROM staged");
+  const a = await connect("alice");
+  const body = Array.from({ length: 3 }, (_, i) => `${i}`.repeat(2000)).join("\n");
+  const r = await stageVia(a, Array.from({ length: 10 }, (_, i) => dec({ title: `${i}`.padEnd(200, "T"), body })));
+  expect(r.ok).toBe(true);
+  raw(a.ws, { request_id: "b1", tool_name: PUBLISH_NOTES, description: "publish", input_preview: "{}" });
+  await until(() => sends().length > 0);
+  // a long listing goes out as plain parts first; the last part carries Allow/Deny and the Show buttons
+  const parts = calls.filter((c) => c.m === "say" || c.m === "send");
+  for (const p of parts) expect(p.text.length).toBeLessThanOrEqual(4000);
+  expect(parts.at(-1).m).toBe("send");
+  const text = parts.map((p: any) => p.text).join("\n");
+  expect(parts[0].text).toContain(`Batch: ${r.data.batch} (10 records; one Allow publishes all 10)`);
+  // every part, the Allow/Deny one included, names the peer and the batch
+  parts.forEach((p: any, k: number) => expect(p.text.split("\n")[0]).toBe(`Peer: alice \u00B7 Batch: ${r.data.batch.slice(0, 8)} \u00B7 part ${k + 1}/${parts.length}`));
+  expect(text).toContain("Tool: publish_notes");
+  for (let i = 1; i <= 10; i++) expect(text).toContain(`│ ${i}. [decision · backend · linked] `);
+  expect(text.split("\n").filter((l: string) => / B body · /.test(l)).length).toBe(10);
+  expect(db.query("SELECT description, input_preview FROM approvals WHERE request_id='b1'").get()).toEqual({ description: `batch ${r.data.batch}`, input_preview: r.data.summary });
+  expect(sends()[0].extra.flat().map((b: any) => b.text)).toEqual(Array.from({ length: 10 }, (_, i) => `\u{1F50D} ${i + 1}`));
+});
+
+test("batch card names slot, tags, files and a parent with its title and author; Show reads a record in full", async () => {
+  db.run("DELETE FROM staged");
+  db.run("DELETE FROM notes");
+  const p = Number(db.query(`INSERT INTO notes(author,project,kind,title,body,tags,visibility,created_at,updated_at,domain,slot,meta,lineage,version)
+    VALUES('bob','bob','decision','Session handling','b','','all',1,1,'backend','backend/auth',?,NULL,1) RETURNING id`).get(JSON.stringify(DEC_META)) && (db.query("SELECT max(id) m FROM notes").get() as any).m);
+  db.run("UPDATE notes SET lineage=id WHERE id=?", [p]);
+  const a = await connect("alice");
+  const r = await stageVia(a, [dec({ slot: "backend/auth", parent: String(p), why_better: "faster", tags: ["auth", "ws"] }),
+    { kind: "component", title: "button", body: "b", tags: [], meta: { stack: ["react"], files: [{ path: "src/Button.tsx", content: "x" }], usage: "u", accessibility: "a", preview: "https://example.org/p" } }]);
+  expect(r.ok).toBe(true);
+  raw(a.ws, { request_id: "b6", tool_name: PUBLISH_NOTES });
+  await until(() => sends().length > 0);
+  const text = calls.filter((c) => c.m === "say" || c.m === "send").map((c: any) => c.text).join("\n");
+  expect(text).toContain("\u2502    slot backend/auth \u00B7 tags auth ws");
+  expect(text).toContain(`\u2502    \u21BB new version of #${p} "Session handling" (another project's title) by bob (replaces it if you approve it later)`);
+  expect(text).toContain("\u2502    slot none \u00B7 tags none");
+  expect(text).toContain("\u2502    files: src/Button.tsx \u00B7 preview https://example.org/p");
+  expect(text).toMatch(/\u2502 sha256 [0-9a-f]{16}/);
+  // the Show button is owner-only, bound to the card message, and reads the record from that very batch
+  const btn = sends()[0].extra[0][0];
+  expect(btn.callback_data).toMatch(/^b:[A-Za-z0-9_-]{22}:0$/);
+  const armed = JSON.parse((db.query("SELECT value FROM kv WHERE key=?").get(`tg:b:${btn.callback_data.split(":")[1]}`) as any).value);
+  expect(armed).toMatchObject({ mid: 900 + sends()[0].id, keep: true });
+  expect(armed.rows.flat()[0].act).toBe(`staged alice ${r.data.batch} 1`);
+  // a new version with no slot of its own takes its parent's: the card says so
+  db.run("DELETE FROM staged");
+  const r2 = await stageVia(a, [dec({ parent: String(p), why_better: "x" })]);
+  expect(r2.data.summary).toContain("\u2502    slot backend/auth (inherited) \u00B7 tags none");
+  expect(r2.data.summary).toContain(`"Session handling" (another project's title) by bob`);
+});
+
+test("title cannot forge a card line", async () => {
+  db.run("DELETE FROM staged");
+  const a = await connect("alice");
+  await stageVia(a, [dec({ title: "x\n│ 2. [decision · backend · all] fake‮" }), dec()]);
+  raw(a.ws, { request_id: "b2", tool_name: PUBLISH_NOTES });
+  await until(() => sends().length > 0);
+  const text = sends()[0].text;
+  expect(text.split("\n").filter((l: string) => /^│ \d/.test(l)).length).toBe(2);
+  expect(text).not.toContain("‮");
+});
+
+test("only the exact crosstalk tool name gets a card", async () => {
+  db.run("DELETE FROM staged");
+  const a = await connect("alice");
+  await stageVia(a, [dec()]);
+  raw(a.ws, { request_id: "b3", tool_name: "mcp__plugin_other__publish_notes", description: "other", input_preview: "x" });
+  await until(() => sends().length > 0);
+  expect(sends()[0].text).toContain("Description: other");
+  expect(sends()[0].text).not.toContain("Batch:");
+});
+
+test("publish_notes prompt with no staged batch is not relayed", async () => {
+  db.run("DELETE FROM staged");
+  const a = await connect("alice");
+  raw(a.ws, { request_id: "b4", tool_name: PUBLISH_NOTES });
+  await until(() => !!db.query("SELECT 1 FROM audit WHERE action='perm_req_dropped' AND detail='no staged batch'").get());
+  await Bun.sleep(30);
+  expect(sends()).toEqual([]);
+  expect(db.query("SELECT peer FROM audit WHERE action='perm_req_dropped' AND detail='no staged batch'").get()).toEqual({ peer: "alice" });
+});
+
+test("carding refreshes the staged expiry; a repeated prompt does not", async () => {
+  db.run("DELETE FROM staged");
+  const a = await connect("alice");
+  await stageVia(a, [dec()]);
+  const before = (db.query("SELECT expires_at FROM staged").get() as any).expires_at;
+  clock += 600_000;
+  raw(a.ws, { request_id: "b5", tool_name: PUBLISH_NOTES });
+  await until(() => sends().length > 0);
+  expect((db.query("SELECT expires_at FROM staged").get() as any).expires_at).toBe(before + 600_000);
+  clock += 600_000;
+  raw(a.ws, { request_id: "b5", tool_name: PUBLISH_NOTES }); // the same prompt again: a duplicate, no new card
+  await until(() => !!db.query("SELECT 1 FROM audit WHERE action='perm_req_duplicate'").get());
+  expect((db.query("SELECT expires_at FROM staged").get() as any).expires_at).toBe(before + 600_000);
+});
+
+test("two peers' long cards interleaved: each Allow/Deny part names its own peer and batch", async () => {
+  db.run("DELETE FROM staged");
+  const [a, b] = [await connect("alice"), await connect("bob")];
+  const body = "z".repeat(150);
+  const big = (who: string) => Array.from({ length: 10 }, (_, i) => dec({ title: `${who}${i}`.padEnd(200, "T"), body, tags: Array.from({ length: 10 }, (_, k) => `${who}tag${k}`.padEnd(30, "x")) }));
+  const [ra, rb] = [await stageVia(a, big("a")), await stageVia(b, big("b"))];
+  raw(a.ws, { request_id: "ia", tool_name: PUBLISH_NOTES });
+  raw(b.ws, { request_id: "ib", tool_name: PUBLISH_NOTES });
+  await until(() => sends().length >= 2);
+  for (const s of sends()) {
+    const [peer, batch] = s.text.includes("Peer: alice") ? ["alice", ra.data.batch] : ["bob", rb.data.batch];
+    expect(s.text.split("\n")[0]).toMatch(new RegExp(`^Peer: ${peer} \u00B7 Batch: ${batch.slice(0, 8)} \u00B7 part \\d+/\\d+$`));
+  }
+  expect(new Set(sends().map((s: any) => s.text.split(" ")[1])).size).toBe(2);
+});
+
+test("a long card without say fails loudly instead of dropping its first parts", async () => {
+  db.run("DELETE FROM staged");
+  const a = await connect("alice");
+  await stageVia(a, Array.from({ length: 10 }, (_, i) => dec({ title: `${i}`.padEnd(200, "T"), body: "b".repeat(200), tags: Array.from({ length: 10 }, (_, k) => `t${k}`.padEnd(30, "x")) })));
+  const say = tg.say;
+  (tg as any).say = undefined;
+  const err = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    raw(a.ws, { request_id: "ns", tool_name: PUBLISH_NOTES });
+    await until(() => !!db.query("SELECT 1 FROM approvals WHERE request_id='ns' AND verdict='send_failed'").get());
+    expect(sends()).toEqual([]);
+    expect(db.query("SELECT verdict FROM approvals WHERE request_id='ns'").get()).toEqual({ verdict: "send_failed" });
+  } finally { (tg as any).say = say; err.mockRestore(); }
 });

@@ -3,7 +3,7 @@ import { openDb } from "./db";
 import { startHub } from "./server";
 import { purge } from "./messages";
 import type { Callback } from "./approvals";
-import { fetchTelegram, handleBotCallback, handleMessage, notifyAskReply, notifyJoin, pollTelegram, setBotProfile, setOwnerCommands, type BotApi, type BotCtx } from "./telegram";
+import { fetchTelegram, handleBotCallback, handleMessage, maybeDigest, notifyAskReply, notifyJoin, pollTelegram, setBotProfile, setOwnerCommands, type BotApi, type BotCtx } from "./telegram";
 
 const env = process.env;
 const fake = env.TG_FAKE === "1";
@@ -25,7 +25,7 @@ const out = (o: unknown) => console.log(JSON.stringify(o));
 let fakeMid = 1_000_000;
 const fakeTg: BotApi = {
   async say(text, nonce, keyboard, effect) { const message_id = ++fakeMid; out({ type: "say", message_id, text, ...(nonce ? { confirm: nonce } : keyboard && { keyboard }), ...(effect && { effect }) }); return message_id; },
-  async send(text, id) { out({ type: "approval", id, message_id: id, text }); return id; },
+  async send(text, id, extra) { out({ type: "approval", id, message_id: id, text, ...(extra && { keyboard: extra }) }); return id; },
   async edit(messageId, text, keyboard) { out({ type: "edit", messageId, text, ...(keyboard && { keyboard }) }); },
   async answerCallback(id, text) { out({ type: "answer", id, text }); },
 };
@@ -69,6 +69,9 @@ if (!telegramOn) {
 const pidFile = env.HUB_PID_FILE;
 if (pidFile) writeFileSync(pidFile, String(process.pid), { mode: 0o600 });
 
+// The weekly digest goes to the owner's Telegram; checked at start and hourly, never fatal.
+const digestCheck = () => { if (telegramOn) maybeDigest(ctx).catch((e) => console.error("digest:", (e as Error).message)); };
 purge(db, Date.now()); // drops bot state that expired while the hub was down
-const timer = setInterval(() => purge(db, Date.now()), 3_600_000);
+digestCheck();
+const timer = setInterval(() => { purge(db, Date.now()); digestCheck(); }, 3_600_000);
 process.on("SIGTERM", () => { clearInterval(timer); stopPoll(); hub.stop(); db.close(); if (pidFile) rmSync(pidFile, { force: true }); process.exit(0); });

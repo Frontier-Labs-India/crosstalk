@@ -1,0 +1,7 @@
+#!/bin/sh
+# The hub's owner CLI in the single-container image (fly ssh console -C "crossctl-admin invite laptop"). Runs as bun even
+# from a root shell, so the database and its WAL files stay the hub's.
+[ "$(id -u)" != 0 ] || exec setpriv --reuid=bun --regid=bun --init-groups "$0" "$@"
+DOMAIN="${DOMAIN:-${RAILWAY_PUBLIC_DOMAIN:-}}"
+export HUB_PUBLIC_URL="${PUBLIC_URL:-https://$DOMAIN}"
+cd /app && exec bun --no-env-file /app/hub/src/admin.ts "$@"

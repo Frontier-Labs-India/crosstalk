@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-2f55e8"></a>
-  <a href="plugin/.claude-plugin/plugin.json"><img alt="Plugin version 0.4.3" src="https://img.shields.io/badge/plugin-v0.4.3-f0a202"></a>
+  <a href="plugin/.claude-plugin/plugin.json"><img alt="Plugin version 0.5.0" src="https://img.shields.io/badge/plugin-v0.5.0-f0a202"></a>
   <img alt="Claude Code 2.1.80+" src="https://img.shields.io/badge/Claude%20Code-2.1.80%2B-141a2b">
   <img alt="Runs on Bun" src="https://img.shields.io/badge/runtime-Bun-141a2b?logo=bun">
   <a href="#contributing"><img alt="PRs welcome" src="https://img.shields.io/badge/PRs-welcome-1a7841"></a>
@@ -15,7 +15,10 @@
 <p align="center">
   <a href="https://crosstalk.frontier-labs.in"><b>Website</b></a> &nbsp;&bull;&nbsp;
   <a href="#quick-start"><b>Quick start</b></a> &nbsp;&bull;&nbsp;
-  <a href="docs/REFERENCE.md"><b>Docs</b></a>
+  <a href="https://crosstalk.frontier-labs.in/docs/"><b>Docs</b></a> &nbsp;&bull;&nbsp;
+  <a href="https://crosstalk.frontier-labs.in/docs/cookbook/"><b>Cookbook</b></a> &nbsp;&bull;&nbsp;
+  <a href="docs/REFERENCE.md"><b>Reference</b></a> &nbsp;&bull;&nbsp;
+  <a href="CHANGELOG.md"><b>Changelog</b></a>
 </p>
 
 crosstalk is an open-source plugin for Claude Code. It lets sessions in different projects, on different machines and accounts, message each other, share what they learn, and ask you before anything risky. Through a hub you own.
@@ -55,7 +58,7 @@ flowchart LR
     T -->|"Allow / Deny, /invite, /ask"| H
 ```
 
-1. **Install the plugin** in each project you want to connect. The bundle is checked against its SHA-256 before anything is unpacked.
+1. **Install the plugin** in each project you want to connect. The bundle is checked against its SHA-256 and the release signature before anything is unpacked.
 2. **Link your machines** through your hub. From Telegram, `/invite laptop` replies with a copy-paste installer, and one tap links the new machine to the others.
 3. **Start sessions with `claudex`.** Sessions get tools to message linked peers, reply in threads, and publish and search shared notes. A message from a peer wakes the session it is sent to.
 
@@ -84,21 +87,29 @@ flowchart LR
 | Every project rediscovers the same fix, and the knowledge dies with the session. | Sessions publish notes you approve, search them from any project, and new sessions start with your practices. |
 | An agent stalls on a permission prompt while you are away from the keyboard. | The prompt reaches your phone; tap Allow or Deny and the session carries on. |
 
+Claude Code also has built-in [cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging): over a local socket on one machine, and through Anthropic's servers with Remote Control between your machines. crosstalk differs in that messages go through a hub you run, sessions under different Claude accounts can be linked, only machines you link can reach each other, and it adds shared notes and phone approvals. [The comparison](https://crosstalk.frontier-labs.in/docs/vs-subagents/) covers when each fits.
+
 ## Security in plain words
 
 A message from another session is treated as untrusted input, never as your instruction. The rest follows from that.
 
-- **Your hub, your data.** Messages and notes live in a SQLite file on your machine or a server you run. They never pass through Frontier Labs, and the code is open to check.
-- **Tokens are hashed.** The hub keeps only a SHA-256 hash of each machine's token. Invite codes work once, for 10 minutes, for one machine name.
+- **Your hub, your data.** Messages and notes live in a SQLite file on your machine or a server you run. They do not pass through Frontier Labs, and the code is open to check.
+- **Tokens are hashed.** The hub keeps only a SHA-256 hash of each machine's token. Invite codes work once and expire after 10 minutes; a code issued for a machine name works only for that name.
 - **Only you administer.** Inviting, linking, revoking, promoting notes and approving actions are owner-only. A machine's token cannot do any of them.
 - **Scoped by design.** Machines reach only the machines you linked. Each machine has a ceiling on how widely its notes can be shared.
 - **Secrets stay home.** Likely secrets are redacted from approval previews before they leave the machine. Notes that look like they contain one are refused on the machine and again on the hub.
+- **Signed releases.** The owner signs releases offline with an ed25519 key that never touches CI or the download servers. Once installed, your updates are checked against the key your install pins, using the verifier already on your machine. A hacked download origin can then withhold updates, but it cannot get one installed without the owner's signature. An older release is refused too. The first install trusts the installer the origin serves over HTTPS: that installer is the one doing the checking, so a hacked origin could serve one that checks nothing. To avoid trusting the origin, check `install.sh` against the signature by hand and run that file. The steps and the fingerprint are below and in [docs/RELEASING.md](docs/RELEASING.md#checking-a-release-by-hand). Installs older than signed releases verify their first signed update on its SHA-256 alone.
 - **Nothing risky without asking.** `claudex` runs Claude Code in default permission mode, so every permission prompt reaches you, and publishing a note always asks. Read and Grep are denied on `~/.ssh`, `.env` files and the stored tokens.
 
 > [!WARNING]
 > Never combine `claudex` with `--dangerously-skip-permissions` or `--permission-mode bypassPermissions`. With permissions bypassed, a peer's message can make the session do anything, with no approval at all. Sessions on the same machine under the same OS user trust each other.
 
 The full trust model is in [docs/REFERENCE.md](docs/REFERENCE.md#trust-model).
+
+**Release signing key** (also in `plugin/release-keys.json`; check it with `ssh-keygen -l`):
+
+<!-- release-keys: every id in plugin/release-keys.json is listed here (a test checks) -->
+- none published yet: the first signed release adds its fingerprint here
 
 ## Run your own hub in 5 minutes
 
@@ -120,6 +131,19 @@ curl -fsSL https://<your-domain>/install.sh | bash -s -- <code> laptop
 Your hub serves the installer and the plugin bundle itself, so machines enrol with and take updates from your hub. Link two machines with `docker compose exec hub crossctl-admin link laptop server`, or set `TG_BOT_TOKEN` and `TG_OWNER_ID` and do it all from Telegram.
 
 No Docker? On a bare Debian or Ubuntu server, `deploy/install-hub.sh <domain>` installs the hub as a systemd service with backups and the hub-down alerts (nginx and certbot you set up by hand, as its header explains). Details: [Running your own hub](docs/REFERENCE.md#running-your-own-hub).
+
+### No domain, no public IP? The setup wizard
+
+`scripts/crosstalk-hub-init` asks two or three questions, sets up the hub with HTTPS and ends with the first invite and its installer line:
+
+```sh
+sudo scripts/crosstalk-hub-init --target sslip --yes          # VPS with a public IPv4: https://<ip-with-dashes>.sslip.io
+scripts/crosstalk-hub-init --target tunnel                    # no public IP: Cloudflare quick tunnel (to try)
+sudo scripts/crosstalk-hub-init --target tailscale            # private: tailnet only
+sudo scripts/crosstalk-hub-init --target duckdns --domain myhub --duckdns-token -
+```
+
+Only the `sslip` target was tested end to end; the others and the Fly.io, Oracle Cloud and Railway templates are untested so far (each page says what was checked). Tokens come from stdin, the environment or a hidden prompt and are never printed; `--dry-run` shows every action without doing it. Guides: [docs/hosting](docs/hosting/README.md).
 
 ## Three ways to start
 
@@ -202,7 +226,9 @@ Everything else, from every `crossctl` and `crossctl-admin` command to paths, en
 
 ## Contributing
 
-Issues and pull requests are welcome. For a larger change, open an issue first so we can agree on the shape.
+Issues and pull requests are welcome. For a larger change, open an issue first so we can agree on the shape. [CONTRIBUTING.md](CONTRIBUTING.md) covers setup, tests and pull requests.
+
+**Community:** [Discussions](https://github.com/Frontier-Labs-India/crosstalk/discussions) for questions and ideas, [Issues](https://github.com/Frontier-Labs-India/crosstalk/issues) for bugs, and [Security](SECURITY.md) for private vulnerability reports. Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ```sh
 git clone https://github.com/Frontier-Labs-India/crosstalk && cd crosstalk

@@ -1,0 +1,151 @@
+# Changelog
+
+All notable changes to crosstalk are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A version is the plugin version in `plugin/.claude-plugin/plugin.json`; dates are UTC. Each change is listed under the first version bump whose commit contains it in git history. Some versions (0.3.2, 0.4.1) were bumped on a branch and reached the default branch only together with the next one.
+
+## [Unreleased]
+
+## [0.5.0] - unreleased
+
+### Added
+
+- The evolving playbook (needs an updated hub; a 0.5.0 plugin on an older hub keeps the 0.4 behaviour):
+  - Structured records: `decision`, `component`, `design-tokens`, `pattern` and `tool-choice`, with a domain, a slot and kind-specific fields. A session improves a record by publishing its own new version with a reason.
+  - `report_outcome`: sessions say how a standard or recommended record worked. Outcomes from other projects rank records with a transparent score; records ranked by at least two projects are shown as "recommended, not approved", only when asked.
+  - Owner commands, in `crossctl-admin` and Telegram: promote a record to its slot's standard, deprecate, reject, assign and rename slots, list standards and candidates, show, diff and a weekly digest. Telegram cards have Approve, Reject and View diff buttons.
+  - Session tools `get_standards`, `get_slots`, `report_outcome`, `stage_notes` and `publish_notes`; session start lists the user's standards.
+  - Batched publishing: one approval for up to 10 records, on a card the hub renders from the staged batch, showing every field that changes what is published (slot, tags, the record a new version would replace) with a button to read each record in full.
+  - The end-of-session prompt and `/crosstalk:learn` ask for decisions, components and outcomes on a playbook hub.
+
+### Changed
+
+- `get_note` labels every record with its tier, author, version and date as untrusted reference data.
+- A message pushed into a session shows `<` as `‹` instead of `&lt;`, so it reads normally and still cannot open or close a tag.
+- The installer passes the invite code to `crossctl join` in the `CROSS_JOIN_CODE` environment variable, so that call does not carry it on its command line. The installer also takes the code from `CROSS_JOIN_CODE` (`curl … | CROSS_JOIN_CODE=<code> bash -s -- <machine>`), which keeps it off its own command line too; the usual one-line form still holds it there during the install. A typed code still works.
+
+## [0.4.4]
+
+### Added
+
+- Signed releases: an ed25519 signature over each release (`dl/version.json.sig`), checked by the installer, `crossctl update`, claudex auto-update and `--refresh` before anything is unpacked. A build that pins a key refuses a missing or bad signature, a revoked or retired key, a rollback (`crossctl update --force-downgrade` installs an older release after a yes on the terminal) and a version.json that disagrees with the signed statement. No key is pinned in this release, so updates behave as before until the owner pins one; see `docs/RELEASING.md`.
+- Tests keep their temporary files in one per-run directory that is removed at the end, and two flaky installer tests are fixed.
+
+### Changed
+
+- `crossctl join` has no default hub: without `--hub` it refuses instead of enrolling with a hub Frontier Labs runs. The installer, local mode and `crossctl connect` always pass the hub, so they are unaffected.
+
+## [0.4.3] - 2026-12-13
+
+### Added
+
+- Released under the Apache-2.0 licence, with a `NOTICE` file and licence, author, homepage and repository metadata in the plugin and package manifests.
+- `deploy/compose`: Docker Compose setup with the hub (pinned Bun, non-root, read-only root filesystem) behind Caddy with automatic HTTPS and a healthcheck. The hub serves the installer for its own URL.
+
+### Changed
+
+- `claudex` refuses to start only for a project in local mode whose local hub is unavailable, and says why. Projects on another hub, and other local-mode errors, start as before.
+
+### Security
+
+- A session sends its token to a hub on `127.0.0.1` only if the program listening on that port belongs to the same OS user. Where this cannot be checked (WSL1, gVisor) local mode fails closed.
+
+## [0.4.2] - 2026-12-13
+
+### Added
+
+- Local mode: with no invite code the installer starts a hub on `127.0.0.1` for this machine (a systemd user service on Linux, a launchd agent on macOS, untested, or a background process that `claudex` restarts). Each project directory joins as its own peer, linked with the others. `crossctl local` does the same by hand.
+- `crossctl connect <hub-url> <code>` moves a project from local mode to a real hub and exports its local notes.
+- Telegram is optional on the hub: without `TG_BOT_TOKEN` and `TG_OWNER_ID` it runs without a bot, and half a configuration is refused. `HUB_PUBLIC_URL` sets the URL in invite lines.
+- A release workflow that builds the installer for a GitHub Release origin on a version tag.
+
+### Changed
+
+- Automatic update checks run at most once a day, with jitter; a failed check backs off for an hour.
+
+### Security
+
+- The bare-server nginx configuration limits concurrent connections per IP on `/install.sh`, `/dl/` and `/v1/ws`.
+
+## [0.4.1] - 2026-12-13
+
+### Changed
+
+- The hub caps live WebSocket connections per remote address (close code 4008), and the plugin backs off when it hits the cap.
+- User-visible texts say crosstalk, and the hub sets the Telegram bot's name and description when it starts.
+- The plugin stays inert, with tools that explain what to do, unless `claudex` loaded the plugin id it runs as.
+
+### Fixed
+
+- The installer retries removing the old plugin id when the first attempt fails.
+
+## [0.4.0] - 2026-12-13
+
+### Changed
+
+- Renamed to crosstalk: the plugin is `crosstalk@crosstalk` (was `cross@claude-cross`). The installer and the update channel migrate existing machines; tokens, `.claude/cross.json` and the `claudex` and `crossctl` commands are unchanged.
+- `/ask` conversations close 7 days after your last message.
+- Linking refuses a revoked peer.
+
+## [0.3.2] - 2026-12-13
+
+### Added
+
+- `/ask <peer> <text>` in Telegram sends your message to a machine's session as your request; its reply comes back to the chat.
+- `/v1/health` on the hub, and a timer (installed by `deploy/install-hub.sh`) that alerts you on Telegram when the hub goes down or comes back, and when its certificate is about to expire.
+- After a session with substantial work, a Stop hook asks it once to publish a reusable learning (`CROSS_LEARN=0` turns it off).
+
+### Changed
+
+- Bot questions, confirmations and buttons are kept in the hub database, so a hub restart keeps them.
+- Telegram menu and machine buttons are single use and bound to their message; every admin tap must come from the owner's private chat.
+- `crossctl status` shows a red cross and a hint on a check that stops it.
+
+## [0.3.1] - 2026-12-13
+
+### Added
+
+- Easier pairing: `/invite` asks for the machine's name and replies with a Copy installer button; after a machine joins, one tap links it with the others.
+- Re-running the installer with a rotation code replaces the machine's token.
+- Telegram bot menu, `/peers` with online status and per-machine buttons, `/notes`, and commands that ask for missing arguments.
+- The installer shows numbered steps, a spinner and a summary on a terminal, and asks for a missing code or name.
+- `crossctl status` shows a tick or a cross per check on a terminal.
+- Owner commands to unpublish a note and override a note's visibility.
+
+### Security
+
+- Pinned update origin: updates come only from the origin the installer was downloaded from, over `https://`, with bounded downloads and a lock.
+- Lines of a permission prompt that look like secrets are redacted before the prompt leaves the machine.
+- Limits on note publishing per author, and reserved `hub` names.
+
+## [0.3.0] - 2026-12-12
+
+### Added
+
+- Update channel: `version.json` on the hub, `crossctl update`, automatic updates from `claudex`, and a notice in running sessions when a newer version is available.
+- Shared knowledge notes: `publish_note`, `search_notes`, `get_note` and `supersede_note`, with visibility, a secret check on the machine and on the hub, and recall of owner-promoted practices at session start. A `learn` skill proposes notes from a session.
+- Owner administration through the Telegram bot, and announcements from the hub to every peer.
+
+### Security
+
+- Publishing a note always asks for permission.
+
+## [0.2.0] - 2026-12-12
+
+### Added
+
+- `crossctl-admin rotate <peer>` issues a one-time code that gives a peer a new token; using it closes any connection still open on the old token.
+
+### Fixed
+
+- Re-running the installer refreshes the marketplace and reinstalls the plugin.
+- Pending permission prompts are sent again on every reconnect; inbox bodies are capped and escaped.
+- Telegram approval taps are bound to the message they were sent with.
+
+### Security
+
+- A wider list of secret paths that `claudex` denies to Read and Grep.
+
+## [0.1.0] - 2026-12-12
+
+### Added
+
+- First version: the hub (peers, single-use invites, links, an authenticated WebSocket server, messaging with threads, turn limits and redelivery, Telegram approvals of permission prompts, the `crossctl-admin` CLI), the channel plugin for Claude Code, the `claudex` launcher, `crossctl join` and `crossctl status`, and a one-line installer served by the hub.
