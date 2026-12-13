@@ -1093,12 +1093,15 @@ test("first install: verified against the installer's keys; CROSS_RELEASE_KEY_FP
   expect(existsSync(join(bad.home, ".local", "share", "claude-cross"))).toBe(false);
 }, 60_000);
 
-test("legacy clients: a 0.4.3 installer's --refresh installs a signed release (version.json unchanged, the .sig ignored)", async () => {
+const OLD_043 = "a5754ef:scripts/install.sh";
+const noOld043 = Bun.spawnSync(["git", "cat-file", "-e", OLD_043], { cwd: ROOT }).exitCode !== 0;
+if (noOld043) console.warn(`skip: the 0.4.3 legacy-client test needs ${OLD_043}, not in this repository's history`);
+test.skipIf(noOld043)(`legacy clients: a 0.4.3 installer's --refresh installs a signed release (version.json unchanged, the .sig ignored)${noOld043 ? ` [skipped: ${OLD_043} is not in this repository's history]` : ""}`, async () => {
   const e = await updateEnv({ keys: PINNED });
   signDist(e.dist, RK);
   expect(Object.keys(JSON.parse(readFileSync(join(e.dist, "dl", "version.json"), "utf8")))).toEqual(["version", "sha256"]);
   const old = join(e.tmp, "old-install.sh");
-  writeFileSync(old, Bun.spawnSync(["git", "show", "a5754ef:scripts/install.sh"], { cwd: ROOT }).stdout);
+  writeFileSync(old, Bun.spawnSync(["git", "show", OLD_043], { cwd: ROOT }).stdout);
   const h = Bun.spawnSync(["bash", old, "--refresh"], { cwd: e.dest, env: { ...process.env, HOME: e.home, PATH: `${join(e.tmp, "bin")}:${process.env.PATH}`, CROSS_DEV: "1", CROSS_SHA256: sha(join(e.dist, "dl", "claude-cross.tar.gz")) } });
   expect(h.exitCode, h.stderr.toString()).toBe(0);
   expect(JSON.parse(readFileSync(join(e.dest, "plugin", ".claude-plugin", "plugin.json"), "utf8")).version).toBe(VERSION);
