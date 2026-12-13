@@ -44,3 +44,22 @@ test("half a Telegram configuration is refused, never silently run without the o
     expect(await new Response(p.stderr).text()).toMatch(/TG_BOT_TOKEN and TG_OWNER_ID/);
   }
 });
+
+test("tenant mode: a malformed limit stops the hub at start; HUB_READONLY=1 serves health unchanged and refuses enroll", async () => {
+  const bad = Bun.spawn([process.execPath, MAIN], { env: env({ HUB_DB: ":memory:", HUB_PORT: String(freePort()), HUB_TENANT_MODE: "1", HUB_MAX_DB_BYTES: "100MB" }), stdout: "ignore", stderr: "pipe" });
+  expect(await bad.exited).toBe(1);
+  expect(await new Response(bad.stderr).text()).toContain("HUB_MAX_DB_BYTES must be a positive whole number");
+  const path = join(mkdtempSync(join(tmpdir(), "tenant-")), "hub.db");
+  const port = freePort();
+  const p = Bun.spawn([process.execPath, MAIN], { env: env({ HUB_DB: path, HUB_PORT: String(port), HUB_TENANT_MODE: "1", HUB_READONLY: "1" }), stdout: "pipe", stderr: "pipe" });
+  try {
+    let r: Response | null = null;
+    for (let i = 0; i < 50 && !r; i++) { try { r = await fetch(`http://127.0.0.1:${port}/v1/health`); } catch { await Bun.sleep(100); } }
+    expect(await r!.text()).toBe('{"ok":true}');
+    const d = openDb(path);
+    const res = await fetch(`http://127.0.0.1:${port}/v1/enroll`, { method: "POST", body: JSON.stringify({ code: newInvite(d, Date.now()), name: "t1" }) });
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: "read_only" });
+    d.close();
+  } finally { p.kill(); }
+});

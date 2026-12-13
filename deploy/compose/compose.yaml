@@ -39,6 +39,17 @@ services:
       PUBLIC_URL: ${PUBLIC_URL:-}
       TG_BOT_TOKEN: ${TG_BOT_TOKEN:-}
       TG_OWNER_ID: ${TG_OWNER_ID:-}
+      # Tenant limits (docs/hosting/tenant-mode.md); empty means unset.
+      HUB_TENANT_MODE: ${HUB_TENANT_MODE:-}
+      HUB_READONLY: ${HUB_READONLY:-}
+      HUB_READONLY_FILE: ${HUB_READONLY_FILE:-}
+      HUB_MAX_DB_BYTES: ${HUB_MAX_DB_BYTES:-}
+      HUB_MAX_PEERS: ${HUB_MAX_PEERS:-}
+      HUB_MAX_LIVE_NOTES: ${HUB_MAX_LIVE_NOTES:-}
+      HUB_MAX_NOTE_BYTES_PER_PEER: ${HUB_MAX_NOTE_BYTES_PER_PEER:-}
+      HUB_MAX_QUEUED_PER_SENDER: ${HUB_MAX_QUEUED_PER_SENDER:-}
+      HUB_MAX_CONNS_PER_IP: ${HUB_MAX_CONNS_PER_IP:-}
+      HUB_WS_BACKPRESSURE_BYTES: ${HUB_WS_BACKPRESSURE_BYTES:-}
     volumes:
       - hub-data:/data
       - dist:/srv/dist

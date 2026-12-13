@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS audit(ts INT, peer TEXT, action TEXT, detail TEXT, ac
 CREATE INDEX IF NOT EXISTS messages_to ON messages(to_peer, acked_at);
 CREATE INDEX IF NOT EXISTS messages_from ON messages(from_peer, created_at);
 CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread_id);
+-- A recipient's mail in delivery order, so a push streams from the head of the queue instead of sorting every body.
+CREATE INDEX IF NOT EXISTS messages_to_order ON messages(to_peer, created_at, id);
 CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY AUTOINCREMENT, author TEXT, project TEXT, kind TEXT, title TEXT, body TEXT,
   tags TEXT, visibility TEXT, supersedes INT, superseded_by INT, uses INT DEFAULT 0, created_at INT, updated_at INT,
   ${PLAYBOOK_COLS.map(([c, t]) => `${c} ${t}`).join(", ")});

@@ -147,7 +147,7 @@ const MENU: Btn[][] = [
 const HELLO = "\u{1F44B} crosstalk hub. Tap a button, or send a command:\n";
 // /start and /help on Telegram: the commands by topic (usage lines from the command table), then how the bot behaves.
 const HELP_GROUPS: [string, string[]][] = [
-  ["\u{1F5A5}\ufe0f Machines", ["invite", "peers", "rotate", "link", "unlink", "visibility", "revoke"]],
+  ["\u{1F5A5}\ufe0f Machines", ["invite", "peers", "rotate", "link", "unlink", "visibility", "revoke", "status"]],
   ["\u{1F4AC} Talk to machines", ["ask", "announce", "resume"]],
   ["\u{1F4DD} Notes", ["notes", "note_visibility", "unpublish"]],
   ["\u{1F4DA} Playbook", ["standards", "candidates", "show", "diff", "promote", "reject", "deprecate", "slot", "slot_rename", "digest"]],

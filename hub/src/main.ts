@@ -2,6 +2,7 @@ import { rmSync, writeFileSync } from "node:fs";
 import { openDb } from "./db";
 import { startHub } from "./server";
 import { purge } from "./messages";
+import { limitsFromEnv, tenantPurge, trimToFit, type Limits } from "./limits";
 import type { Callback } from "./approvals";
 import { fetchTelegram, handleBotCallback, handleMessage, maybeDigest, notifyAskReply, notifyJoin, pollTelegram, setBotProfile, setOwnerCommands, type BotApi, type BotCtx } from "./telegram";
 
@@ -18,6 +19,11 @@ if (telegramOn && (!Number.isSafeInteger(ownerId) || ownerId <= 0 || (!fake && !
   process.exit(1);
 }
 
+// Tenant limits (HUB_TENANT_MODE, HUB_MAX_*, HUB_READONLY*): a malformed value stops the hub rather than run without a cap.
+let limits: Limits;
+try { limits = limitsFromEnv(env); } catch (e) { console.error((e as Error).message); process.exit(1); }
+const anyLimit = limits.tenant || limits.readonly || !!limits.readonlyFile || Object.values(limits).some((v) => typeof v === "number");
+
 const db = openDb(env.HUB_DB ?? "/var/lib/claude-cross/hub.db");
 const out = (o: unknown) => console.log(JSON.stringify(o));
 // Test-only: approvals and bot replies (with any keyboard and message effect) as JSON lines on stdout; callbacks (lines with "data") and
@@ -33,7 +39,7 @@ const tg = fake ? fakeTg : fetchTelegram(botToken, ownerId);
 // A successful enroll tells the owner, with one-tap Link buttons; a peer's reply on an /ask thread is forwarded to the owner
 // (ctx is set before any request can arrive).
 // HUB_HOST: the listen address, 127.0.0.1 unless set (a compose hub listens on its private network, behind Caddy).
-const hub = startHub({ db, port: Number(env.HUB_PORT || 47800), hostname: env.HUB_HOST || "127.0.0.1", trustProxy: env.HUB_TRUST_PROXY === "1", ...(telegramOn && { telegram: tg, ownerId,
+const hub = startHub({ db, port: Number(env.HUB_PORT || 47800), hostname: env.HUB_HOST || "127.0.0.1", trustProxy: env.HUB_TRUST_PROXY === "1", ...(anyLimit && { limits }), ...(telegramOn && { telegram: tg, ownerId,
   onEnroll: (peer: string, rotated: boolean) => notifyJoin(ctx, peer, rotated),
   onAskReply: (peer: string, thread: string, body: string, id: string) => notifyAskReply(ctx, peer, thread, body, id) }) });
 const ctx: BotCtx = { db, conns: hub.conns, tg, ownerId, now: Date.now };
@@ -71,7 +77,16 @@ if (pidFile) writeFileSync(pidFile, String(process.pid), { mode: 0o600 });
 
 // The weekly digest goes to the owner's Telegram; checked at start and hourly, never fatal.
 const digestCheck = () => { if (telegramOn) maybeDigest(ctx).catch((e) => console.error("digest:", (e as Error).message)); };
-purge(db, Date.now()); // drops bot state that expired while the hub was down
+// Never fatal: a failing purge (e.g. a full disk) must not stop the hub.
+const purgeAll = () => {
+  try {
+    purge(db, Date.now());
+    if (limits.tenant) tenantPurge(db, Date.now());
+    // The only trim that may drop audit rows (peer-triggered ones older than 7 days, summarised): hourly, never on a peer's frame.
+    if (limits.maxDbBytes !== null) trimToFit(db, limits.maxDbBytes, Date.now(), true);
+  } catch (e) { console.error("purge:", (e as Error).message); }
+};
+purgeAll(); // drops bot state that expired while the hub was down
 digestCheck();
-const timer = setInterval(() => { purge(db, Date.now()); digestCheck(); }, 3_600_000);
+const timer = setInterval(() => { purgeAll(); digestCheck(); }, 3_600_000);
 process.on("SIGTERM", () => { clearInterval(timer); stopPoll(); hub.stop(); db.close(); if (pidFile) rmSync(pidFile, { force: true }); process.exit(0); });

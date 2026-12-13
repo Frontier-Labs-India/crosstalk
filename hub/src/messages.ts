@@ -3,6 +3,7 @@ import { isActive, isLinked } from "./auth";
 import { audit, type Db } from "./db";
 import { findSecret } from "../../protocol/secrets";
 import type { Handler, HubCtx } from "./server";
+import { envLimits, ownerRefusal, type Limits } from "./limits";
 
 const MAX_TURNS = 20, RATE_MAX = 30, RATE_WINDOW_MS = 60_000, PURGE_AFTER_MS = 30 * 86_400_000;
 export const HUB = "hub", MAX_ANNOUNCE_BYTES = 4096;
@@ -33,28 +34,51 @@ const result = (ref: string, r: Fail | { data: unknown }): HubFrame =>
   "error" in r ? { v: 1, t: "result", ref, ok: false, ...r } : { v: 1, t: "result", ref, ok: true, data: r.data };
 const fail = (error: ErrCode, detail: string): Fail => ({ error, detail });
 
-// Push one message if the recipient is online and still active. A revoked peer is closed, never pushed to.
-function deliver(ctx: HubCtx, m: Row): void {
-  if (!isActive(ctx.db, m.to_peer)) { ctx.conns.get(m.to_peer)?.close(CLOSE_REVOKED, "revoked"); return; }
-  push(ctx, m);
-}
+// A new message goes out behind any still waiting for the same recipient, so a full send buffer cannot reorder mail.
+function deliver(ctx: HubCtx, m: Row): void { pushPending(ctx, m.to_peer); }
 
-function push(ctx: HubCtx, m: Row): void {
+// Bun's send status: > 0 sent, -1 buffered (the send buffer is backing up), 0 dropped (buffer over its limit) or no socket.
+function push(ctx: HubCtx, m: Row): number {
   const { db, conns } = ctx;
   const f: HubFrame = { v: 1, t: "msg", id: m.id, from: m.from_peer, thread: m.thread_id, turn: m.turn, body: m.body, created_at: m.created_at };
-  if (conns.send(m.to_peer, f)) db.query("UPDATE messages SET delivered_at=? WHERE id=?").run(ctx.now(), m.id);
+  const r = conns.raw ? conns.raw(m.to_peer, f) : conns.send(m.to_peer, f) ? 1 : 0;
+  if (r !== 0) db.query("UPDATE messages SET delivered_at=? WHERE id=?").run(ctx.now(), m.id);
+  return r;
 }
+// Pushes in order and stops at the first message that was buffered or dropped. A dropped one and everything after it
+// (delivered in an earlier session too) is marked undelivered, so the socket's drain or the tick re-sends it, in order;
+// the session drops duplicates by id.
+function pushInOrder(ctx: HubCtx, peer: string, rows: Iterable<Row>): void {
+  for (const m of rows) {
+    const r = push(ctx, m);
+    if (r > 0) continue;
+    ctx.db.query(`UPDATE messages SET delivered_at=NULL WHERE to_peer=?1 AND acked_at IS NULL AND delivered_at IS NOT NULL
+      AND (created_at>?2 OR (created_at=?2 AND id${r === 0 ? ">=" : ">"}?3))`).run(peer, m.created_at, m.id);
+    return;
+  }
+}
+
+// Both walk messages_to_order, so rows stream one at a time from the head of the queue (no sort of the backlog).
+export const QUEUED_SQL = "SELECT * FROM messages INDEXED BY messages_to_order WHERE to_peer=? AND acked_at IS NULL ORDER BY created_at, id";
+export const PENDING_SQL = "SELECT * FROM messages INDEXED BY messages_to_order WHERE to_peer=? AND delivered_at IS NULL AND acked_at IS NULL ORDER BY created_at, id";
 
 export function deliverQueued(ctx: HubCtx, peer: string): void {
   if (!isActive(ctx.db, peer)) { ctx.conns.get(peer)?.close(CLOSE_REVOKED, "revoked"); return; }
-  const rows = ctx.db.query("SELECT * FROM messages WHERE to_peer=? AND acked_at IS NULL ORDER BY created_at, id").all(peer) as Row[];
-  for (const m of rows) push(ctx, m);
+  pushInOrder(ctx, peer, ctx.db.query(QUEUED_SQL).iterate(peer) as IterableIterator<Row>);
 }
 
-// R23: push every undelivered, unacked message whose recipient is connected (deliver() closes revoked ones).
+// Undelivered, unacked mail for one connected, active recipient (a revoked one is closed, never pushed to).
+export function pushPending(ctx: HubCtx, peer: string): void {
+  if (!ctx.conns.get(peer)) return;
+  if (!isActive(ctx.db, peer)) { ctx.conns.get(peer)?.close(CLOSE_REVOKED, "revoked"); return; }
+  pushInOrder(ctx, peer, ctx.db.query(PENDING_SQL).iterate(peer) as IterableIterator<Row>);
+}
+
+// R23: push every undelivered, unacked message whose recipient is connected.
+// Bodies are loaded only for connected recipients, so mail queued for offline machines is never held in memory here.
 export function pushUndelivered(ctx: HubCtx): void {
-  const rows = ctx.db.query("SELECT * FROM messages WHERE delivered_at IS NULL AND acked_at IS NULL ORDER BY created_at, id").all() as Row[];
-  for (const m of rows) if (ctx.conns.get(m.to_peer)) deliver(ctx, m);
+  const to = ctx.db.query("SELECT DISTINCT to_peer p FROM messages WHERE delivered_at IS NULL AND acked_at IS NULL").all() as { p: string }[];
+  for (const { p } of to) pushPending(ctx, p);
 }
 
 // Owner announcement from the reserved sender "hub" (R22e/R24): one message per active peer, bypassing links,
@@ -75,7 +99,16 @@ export function announce(db: Db, text: string, now: number, actor: string | null
 // Owner /ask (via the R25-gated bot): a message from the reserved sender "hub" on a thread "ask-<ulid>" whose row has
 // a='hub', so the peer may reply on it (and only on it) without a link; that reply is the only way peer text reaches the
 // owner (see reply). With thread, continues that conversation. Returns the thread, or why nothing was sent.
-export function ownerAsk(db: Db, now: number, peer: string, text: string, thread?: string, actor = "owner-tg"): string | { thread: string } {
+// limits: from Telegram (actor owner-tg) it is gated like runCommand (read-only, storage cap) and the hub's unread share
+// per recipient applies to the owner too, so a tenant's own bot cannot grow a machine's queue without bound.
+export function ownerAsk(db: Db, now: number, peer: string, text: string, thread?: string, actor = "owner-tg", limits: Limits | undefined = envLimits()): string | { thread: string } {
+  if (actor === "owner-tg") {
+    const why = ownerRefusal(db, "ask", limits);
+    if (why) return why;
+    const max = limits?.maxQueuedPerSender;
+    if (max != null && (db.query("SELECT count(*) c FROM messages WHERE to_peer=? AND from_peer=? AND acked_at IS NULL").get(peer, HUB) as { c: number }).c >= max)
+      return `${peer} has not read your earlier messages yet; try again later`;
+  }
   if (!text.trim()) return "the message is empty";
   if (Buffer.byteLength(text, "utf8") > MAX_BODY_BYTES) return `too long (at most ${MAX_BODY_BYTES} bytes)`;
   const s = findSecret(text);
@@ -107,6 +140,20 @@ function limits(body: string): Fail | null {
   if (Buffer.byteLength(body, "utf8") > MAX_BODY_BYTES) return fail("too_large", `body exceeds ${MAX_BODY_BYTES} bytes`);
   return null;
 }
+// Tenant limits: unread mail is capped per (sender, recipient), so one noisy sender fills only its own share, and per
+// recipient at QUEUE_SENDERS shares as a backstop no single sender can reach; an offline machine's queue (loaded whole on
+// its reconnect) stays bounded in memory and storage. The detail carries no counts (nothing about other senders' mail).
+const QUEUE_SENDERS = 4;
+function queueFull(ctx: HubCtx, from: string, to: string): Fail | null {
+  const max = ctx.limits?.maxQueuedPerSender;
+  if (max == null) return null;
+  const q = (sql: string, ...p: string[]) => (ctx.db.query(sql).get(...p) as { c: number }).c;
+  if (q("SELECT count(*) c FROM messages WHERE to_peer=? AND from_peer=? AND acked_at IS NULL", to, from) >= max)
+    return fail("rate_limited", `${to} has not read your earlier messages yet; your unread limit for it is reached, try again later`);
+  if (q("SELECT count(*) c FROM messages WHERE to_peer=? AND acked_at IS NULL", to) >= max * QUEUE_SENDERS)
+    return fail("rate_limited", `${to} has too many unread messages waiting; try again later`);
+  return null;
+}
 function rateLimited(ctx: HubCtx, peer: string): Fail | null {
   const n = (ctx.db.query("SELECT count(*) c FROM messages WHERE from_peer=? AND created_at>?").get(peer, ctx.now() - RATE_WINDOW_MS) as { c: number }).c;
   return n >= RATE_MAX ? fail("rate_limited", "30 messages per 60s") : null;
@@ -134,7 +181,8 @@ const send: Handler = (ctx, peer, f) => {
   const err = limits(body)
     ?? (to === peer ? fail("self_target", "cannot message yourself") : null)
     ?? notLinked(ctx, peer, to)
-    ?? rateLimited(ctx, peer);
+    ?? rateLimited(ctx, peer)
+    ?? queueFull(ctx, peer, to);
   if (err) return void ctx.conns.send(peer, result(ref, err));
   const m = db.transaction(() => {
     const t = ctx.now(), thread = ulid(t);
@@ -165,7 +213,7 @@ const reply: Handler = (ctx, peer, f) => {
     }
     const sec = toOwner ? findSecret(body) : null; // notes and approvals get the same check before reaching Telegram
     if (sec) return fail("secret_detected", `line ${sec.line}: ${sec.kind}; remove or shorten that line`);
-    const rl = rateLimited(ctx, peer);
+    const rl = rateLimited(ctx, peer) ?? (toOwner ? null : queueFull(ctx, peer, other));
     if (rl) return rl;
     if (th.paused || th.turns >= MAX_TURNS) {
       db.query("UPDATE threads SET paused=1 WHERE id=?").run(thread);

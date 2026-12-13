@@ -5,6 +5,7 @@ import { newInvite, link, unlink, revoke, isActive } from "./auth";
 import { flat, previewOf } from "./approvals";
 import { DOMAINS, MAX_RECORD_BYTES, MAX_SLOT, PEER_NAME, SLOT, isPlaybookKind } from "../../protocol/frames";
 import { digest, isStale, lineDiff, renderRecord, standing, tierOf, type NoteRow, type Standing } from "./playbook";
+import { envLimits, limitsFromEnv, ownerRefusal, statusText, type Limits } from "./limits";
 
 // HUB_PUBLIC_URL: this hub's public https origin (a compose hub sets it from DOMAIN); invite lines point at its installer.
 export const INSTALL_URL = `${process.env.HUB_PUBLIC_URL || "https://hub.authcha.cloud"}/install.sh`;
@@ -24,7 +25,8 @@ export type Result = {
 // disabled: shown greyed out with no callback data (a candidate card's Approve/Reject once one was tapped).
 export type Button = { text: string; act: string; style?: "success" | "danger" | "primary"; disabled?: boolean };
 export type PeerRow = { name: string; online: boolean; revoked: boolean; mv: string; links: string | null };
-export type Opts = { actor?: "owner-cli" | "owner-tg"; confirmed?: boolean; online?: (peer: string) => boolean };
+// limits: the hub's tenant limits for /status (default: read from this process's environment, as the hub does).
+export type Opts = { actor?: "owner-cli" | "owner-tg"; confirmed?: boolean; online?: (peer: string) => boolean; limits?: Limits };
 
 // peers: how many leading args are peer names (validated against PEER_NAME up front).
 // ask: the bot's question when the command comes without arguments (the owner's next message answers it).
@@ -55,6 +57,7 @@ const SPEC: Record<string, { n: number; usage: string; description: string; peer
   show: { n: 1, usage: "/show <note-id>", description: "Read a record with its lineage", ask: "\u{1F4D6} Which record? Send its id." },
   diff: { n: 1, usage: "/diff <note-id> [other-id]", description: "Diff a record against its earlier version or the standard", ask: "\u{1F50D} Which record? Send its id." },
   digest: { n: 0, usage: "/digest", description: "The weekly digest, now" },
+  status: { n: 0, usage: "/status", description: "Storage used, machines, read-only and tenant mode" },
   staged: { n: 3, usage: "/staged <peer> <batch> <n>", description: "Read one record of a machine's staged batch in full (the Show buttons on a batch approval)", peers: 1 },
   visibility: { n: 2, usage: "/visibility <peer> <private|linked|all>", description: "Set a peer's max note visibility", peers: 1,
     ask: "\u{1F441}\ufe0f Which machine and level? Send e.g. laptop linked (private, linked or all)." },
@@ -153,6 +156,7 @@ export function runCommand(db: Db, now: number, cmd: string, args: string[], opt
   cmd = cmd.replaceAll("-", "_");
   if (!sp) { log(null, "cmd_refused", "unknown"); return { text: HELP, exit: 2 }; }
   try {
+    if (actor === "owner-tg") { const why = ownerRefusal(db, cmd, opts.limits ?? envLimits()); if (why) throw new Fail(why); }
     if (args.length < sp.n) throw new Fail(`usage: ${sp.usage}`, 2);
     for (const n of args.slice(0, sp.peers ?? 0))
       if (!PEER_NAME.test(n)) throw new Fail(`invalid peer name (allowed: lowercase letters, digits and . _ @ -, up to 63 chars)`);
@@ -230,7 +234,7 @@ export function runCommand(db: Db, now: number, cmd: string, args: string[], opt
         log(null, "thread_resume", a);
         return { text: `resumed thread ${a}` };
       case "ask": {
-        const r = ownerAsk(db, now, a, args.slice(1).join(" "), undefined, actor);
+        const r = ownerAsk(db, now, a, args.slice(1).join(" "), undefined, actor, opts.limits ?? envLimits());
         if (typeof r === "string") throw new Fail(r);
         return { thread: r.thread, text: askSent(a, !!opts.online?.(a)) };
       }
@@ -383,6 +387,12 @@ export function runCommand(db: Db, now: number, cmd: string, args: string[], opt
           `slot ${r.slot ?? "none"} \u00B7 tags ${(r.tags as string[]).length ? flat((r.tags as string[]).join(" "), 400) : "none"}${r.parent !== undefined ? ` \u00B7 new version of #${flat(String(r.parent), 20)}` : ""}`,
           block(renderRecord(pseudo), 4 * MAX_RECORD_BYTES)].join("\n"); // the whole record: the bot splits it into messages
         return { text };
+      }
+      case "status": {
+        let l: Limits;
+        try { l = opts.limits ?? limitsFromEnv(process.env); } catch (e) { throw new Fail((e as Error).message); }
+        log(null, "status");
+        return { text: statusText(db, l) };
       }
       case "digest": {
         log(null, "digest");

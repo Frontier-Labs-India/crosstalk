@@ -13,12 +13,18 @@ All notable changes to crosstalk are listed here. The format follows [Keep a Cha
 - "Works with crosstalk" badges: static SVGs for light and dark backgrounds (`docs/assets/badges`, served at `/badges/`), a docs page and a README section.
 - A 1200x630 share card per docs page (its `og:image` and `twitter:image`) and per cookbook recipe, rendered by `scripts/render-share.mjs`.
 - Launch drafts in `docs/launch` (dev.to, video script, Product Hunt, Show HN, X/LinkedIn, r/ClaudeAI) and a checklist of the owner's steps. Nothing was posted.
+- Hub tenant mode (`HUB_TENANT_MODE=1`) for running many small hubs on one host: the hub enforces a storage cap (`HUB_MAX_DB_BYTES`, 100 MiB by default) and caps on machines, live notes and note bytes per author, unread messages per sender, and connections per address, each set by an environment variable (see `docs/hosting/tenant-mode.md`). At a cap a session gets a clear error and can still read and receive; nothing is dropped silently. Under storage pressure the hub trims read messages older than 7 days, and its hourly run also trims peer audit rows older than 7 days, leaving a summary row. Unread mail and notes are never trimmed. Owner commands from Telegram are gated too (in read-only mode only viewing commands work; at the cap /ask, /announce, /invite and /link are refused); `crossctl-admin` is not. The owner is told on Telegram once at 80% and once at 100% storage. Tenant mode also purges spent invites, old audit rows and empty threads. Without tenant mode and these variables the hub behaves as before.
+- Read-only maintenance mode: `HUB_READONLY=1`, or a flag file (`HUB_READONLY_FILE`, by default `READONLY` next to the database in tenant mode) that takes effect without a restart. New content and enrolment are refused; health, reads, acks and owner viewing commands keep working (owner commands that change something work only from `crossctl-admin`).
+- `/status` (Telegram) and `crossctl-admin status`: storage used, machines, read-only and tenant mode.
 
 ### Changed
 
 - Telegram `/help` groups the commands by topic and ends with tips that match how the bot behaves; the internal `/staged` is no longer in the bot's command menu.
 - Telegram approval cards start with a 🔐 heading; Cancel and the record buttons are blue.
 - `bun site/build.mjs --check` counts video posters, fails on missing local assets or share cards, and leaves `preload="none"` video sources out of the page weight.
+- The hub reads queued message bodies only for connected recipients, and hands a reconnecting machine its backlog row by row instead of loading it whole into the hub's memory.
+- When a machine's send buffer backs up, the hub pauses its mail and resumes in order once the buffer drains, instead of dropping messages until the next reconnect; a reply the buffer cannot take closes the connection, so the request fails at once ("hub connection closed") instead of hanging and the session reconnects; the caller retries, and a retried `send` or `reply` whose original was stored delivers a second copy.
+- Docker Compose passes the tenant limit variables from `.env`, and the bare-server `crossctl-admin` reads them from `hub.env`.
 
 ## [0.5.0] - 2026-12-13
 

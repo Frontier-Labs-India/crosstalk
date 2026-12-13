@@ -516,3 +516,23 @@ test("standards <domain> with more than 8 standards says how to read the rest", 
   expect(r.cards![0]!.buttons.flat()).toHaveLength(8);
   expect(r.text.split("\n").at(-1)).toBe("Buttons for the first 8; read the others with /show <id>.");
 });
+
+test("status: storage, machines, read-only and tenant mode for the owner (numbers only); limits from the hub's environment unless given", async () => {
+  const { limitsFromEnv } = await import("../src/limits");
+  const r = runCommand(db, now, "status", [], { ...tg, limits: { ...limitsFromEnv({}), tenant: true, maxDbBytes: 1024 * 1024 * 1024, maxPeers: 50 } });
+  expect(r.exit).toBeUndefined();
+  expect(r.text).toMatch(/^Storage: [\d.]+ MB of 1024\.0 MB \(\d+%\)\nMachines: \d+ of 50\nRead-only: no\nTenant mode: on$/);
+  expect(lastAudit()).toEqual({ peer: null, action: "status", detail: "", actor: "owner-tg" });
+  expect(run("status").text).toContain("Tenant mode: off"); // this test process runs without HUB_TENANT_MODE
+  expect(COMMANDS.map((c) => c.command)).toContain("status");
+});
+
+test("owner commands from Telegram respect read-only and the storage cap; crossctl-admin (break-glass) does not", async () => {
+  const { limitsFromEnv } = await import("../src/limits");
+  const ro = { ...limitsFromEnv({}), readonly: true };
+  expect(runCommand(db, now, "announce", ["hello"], { ...tg, limits: ro })).toMatchObject({ exit: 1, text: expect.stringContaining("read-only") });
+  expect(runCommand(db, now, "peers", [], { ...tg, limits: ro }).exit).toBeUndefined();
+  const full = { ...limitsFromEnv({}), maxDbBytes: 1 };
+  expect(runCommand(db, now, "invite", [], { ...tg, limits: full })).toMatchObject({ exit: 1, text: expect.stringContaining("storage is full") });
+  expect(runCommand(db, now, "invite", [], { actor: "owner-cli", limits: ro }).exit).toBeUndefined();
+});

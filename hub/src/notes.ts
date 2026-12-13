@@ -69,13 +69,24 @@ const insert = (ctx: HubCtx, peer: string, f: NoteIn, l: Line): number => {
 // Abuse limits per author: writes (publish and supersede both insert a row) per rolling hour, and live notes. A supersede
 // leaves the live count unchanged, so only publish checks the live cap.
 const WRITES_PER_HOUR = 20, MAX_LIVE = 500;
-// n: rows about to be written (a batch counts one write per record).
-function limited(ctx: HubCtx, peer: string, publish: boolean, n = 1): Fail | null {
+// Tenant limits may lower the live cap and add a cap on the bytes an author stores (superseded versions included, since a
+// supersede keeps the old row).
+// n: rows about to be written (a batch counts one write per record); recs: those records, for the byte cap.
+const B = (c: string) => `coalesce(length(CAST(${c} AS BLOB)),0)`;
+const recBytes = (r: NoteIn) => Buffer.byteLength(r.title + r.body + r.tags.join(" ") + (r.meta ? JSON.stringify(r.meta) : "") + (r.why_better ?? "") + (r.evidence ?? ""));
+function limited(ctx: HubCtx, peer: string, publish: boolean, n = 1, recs: NoteIn[] = []): Fail | null {
   const q = (sql: string, ...p: (string | number)[]) => (ctx.db.query(sql).get(...p) as { c: number }).c;
   if (q("SELECT count(*) c FROM notes WHERE author=? AND created_at>?", peer, ctx.now() - 3_600_000) + n > WRITES_PER_HOUR)
     return fail("rate_limited", `${WRITES_PER_HOUR} notes per hour`);
-  if (publish && q("SELECT count(*) c FROM notes WHERE author=? AND superseded_by IS NULL", peer) + n > MAX_LIVE)
-    return fail("rate_limited", `${MAX_LIVE} live notes; supersede an old one or ask the owner to unpublish some`);
+  const maxLive = ctx.limits?.maxLiveNotes ?? MAX_LIVE;
+  if (publish && q("SELECT count(*) c FROM notes WHERE author=? AND superseded_by IS NULL", peer) + n > maxLive)
+    return fail("rate_limited", `${maxLive} live notes; supersede an old one or ask the owner to unpublish some`);
+  const cap = ctx.limits?.maxNoteBytesPerPeer;
+  if (cap != null) {
+    const used = q(`SELECT coalesce(sum(${["title", "body", "tags", "meta", "why_better", "evidence"].map(B).join("+")}),0) c FROM notes WHERE author=?`, peer);
+    if (used + recs.reduce((s, r) => s + recBytes(r), 0) > cap)
+      return fail("too_large", `your notes use ${used} of ${cap} bytes on this hub; ask the owner to unpublish old ones`);
+  }
   return null;
 }
 
@@ -89,7 +100,7 @@ const note_publish: Handler = (ctx, peer, frame) => {
   const out = db.transaction((): Fail | number => {
     const line = parentLine(db, peer, f);
     if ("error" in line) return line;
-    return limited(ctx, peer, true) ?? insert(ctx, peer, f, line);
+    return limited(ctx, peer, true, 1, [f]) ?? insert(ctx, peer, f, line);
   }).immediate();
   reply(ctx, peer, f.ref, typeof out === "number" ? { data: { id: out } } : out);
 };
@@ -112,7 +123,7 @@ const note_supersede: Handler = (ctx, peer, frame) => {
     if (isPlaybookKind(f.kind) && ((f.slot !== undefined && f.slot !== row.slot)
       || (row.slot !== null && row.slot.split("/")[0] !== (f.domain ?? (f.kind === "component" ? "frontend" : null)))))
       return fail("bad_frame", "a supersede keeps the record's slot");
-    const lim = limited(ctx, peer, false);
+    const lim = limited(ctx, peer, false, 1, [f]);
     if (lim) return lim;
     // A supersede names no parent: f.parent is ignored here (the old row is the predecessor).
     const id = insert(ctx, peer, f, { supersedes: old, parent: null, lineage: row.lineage ?? row.id, slot: row.slot });
@@ -244,7 +255,7 @@ const note_commit: Handler = (ctx, peer, frame) => {
       if ("error" in l) return at(i, l);
       lines.push(l);
     }
-    const lim = limited(ctx, peer, true, recs.length);
+    const lim = limited(ctx, peer, true, recs.length, recs);
     if (lim) return lim;
     const ids = recs.map((r, i) => insert(ctx, peer, r, lines[i]!));
     db.query("DELETE FROM staged WHERE peer=?").run(peer);

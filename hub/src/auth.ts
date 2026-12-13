@@ -27,13 +27,17 @@ export function newInvite(db: Db, now: number, peer: string | null = null, kind:
   return code;
 }
 
-export function enroll(db: Db, code: string, name: string, now: number):
-  { token: string; rotated: boolean } | { error: "bad_code" | "bad_name" | "name_taken" } {
+// maxPeers (tenant limits): a new name, or a rotation that lifts a revocation, is refused once that many peers are active.
+// Checked after the code inside the transaction, so a refusal rolls back and does not burn the code.
+export function enroll(db: Db, code: string, name: string, now: number, maxPeers?: number):
+  { token: string; rotated: boolean } | { error: "bad_code" | "bad_name" | "name_taken" | "peer_limit" } {
   const token = newToken();
   // one transaction, code checked first so junk codes can't probe names;
   // any failure after a valid code rolls back so the code is not burned
   class BadCode {}
-  class Fail { constructor(public error: "bad_name" | "name_taken") {} }
+  class Fail { constructor(public error: "bad_name" | "name_taken" | "peer_limit") {} }
+  const full = () => maxPeers !== undefined
+    && (db.query("SELECT count(*) c FROM peers WHERE revoked_at IS NULL AND name<>'hub'").get() as { c: number }).c >= maxPeers;
   const tx = db.transaction((): { token: string; rotated: boolean } => {
     const inv = db.query("UPDATE invites SET used_at=? WHERE code_hash=? AND used_at IS NULL AND expires_at>=? RETURNING peer, kind")
       .get(now, hashToken(code), now) as { peer: string | null; kind: string | null } | null;
@@ -42,6 +46,7 @@ export function enroll(db: Db, code: string, name: string, now: number):
     if (inv.peer !== null && name !== inv.peer) throw new Fail("bad_name");
     if (inv.peer !== null && inv.kind !== "join") {
       // Rotation: new token for the bound name; links kept, a revocation lifted.
+      if (db.query("SELECT 1 FROM peers WHERE name=? AND revoked_at IS NOT NULL").get(name) && full()) throw new Fail("peer_limit");
       if (db.query("UPDATE peers SET token_hash=?, revoked_at=NULL WHERE name=?").run(hashToken(token), name).changes !== 1) throw new BadCode();
       db.query("INSERT INTO audit(ts,peer,action,detail) VALUES(?,?,?,?)").run(now, name, "token_rotated", "");
       return { token, rotated: true };
@@ -50,6 +55,7 @@ export function enroll(db: Db, code: string, name: string, now: number):
     // after rotation, so a peer that already has such a name can still rotate its token.
     if (/^hub[-@._]/.test(name)) throw new Fail("bad_name");
     if (db.query("SELECT 1 FROM peers WHERE name=?").get(name)) throw new Fail("name_taken");
+    if (full()) throw new Fail("peer_limit");
     db.query("INSERT INTO peers(name,token_hash,created_at) VALUES(?,?,?)").run(name, hashToken(token), now);
     return { token, rotated: false };
   });
