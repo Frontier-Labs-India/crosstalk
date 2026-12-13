@@ -1,0 +1,10 @@
+{
+  "name": "crosstalk",
+  "private": true,
+  "license": "Apache-2.0",
+  "author": "Frontier Labs",
+  "homepage": "https://crosstalk.frontier-labs.in",
+  "repository": "https://github.com/Frontier-Labs-India/crosstalk",
+  "workspaces": ["protocol", "hub", "plugin"],
+  "scripts": { "test": "bun test" }
+}

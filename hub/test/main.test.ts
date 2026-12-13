@@ -1,0 +1,46 @@
+import { test, expect } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { openDb } from "../src/db";
+import { newInvite } from "../src/auth";
+
+const MAIN = join(import.meta.dir, "../src/main.ts");
+const freePort = () => { const s = Bun.serve({ port: 0, fetch: () => new Response() }); const p = s.port; s.stop(true); return p; };
+const env = (extra: Record<string, string>) => {
+  const e: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith("TG_")) e[k] = v;
+  return { ...e, ...extra };
+};
+
+test("hub runs without Telegram: health, enroll and a connected session work; a permission prompt stays in the terminal (audited as dropped)", async () => {
+  const path = join(mkdtempSync(join(tmpdir(), "notg-")), "hub.db");
+  const port = freePort();
+  // compose passes empty values for unset .env lines: empty counts as absent
+  const p = Bun.spawn([process.execPath, MAIN], { env: env({ HUB_DB: path, HUB_PORT: String(port), TG_BOT_TOKEN: "", TG_OWNER_ID: "" }), stdout: "pipe", stderr: "pipe" });
+  try {
+    let ok = false;
+    for (let i = 0; i < 50 && !ok; i++) { try { ok = (await fetch(`http://127.0.0.1:${port}/v1/health`)).ok; } catch { await Bun.sleep(100); } }
+    expect(ok).toBe(true);
+    const d = openDb(path);
+    const code = newInvite(d, Date.now());
+    const { token } = (await (await fetch(`http://127.0.0.1:${port}/v1/enroll`, { method: "POST", body: JSON.stringify({ code, name: "solo" }) })).json()) as { token: string };
+    expect(token).toBeString();
+    const w = new WebSocket(`ws://127.0.0.1:${port}/v1/ws`, { headers: { Authorization: `Bearer ${token}` } } as any);
+    await new Promise((res, rej) => { w.onopen = res; w.onerror = rej; });
+    w.send(JSON.stringify({ v: 1, t: "perm_req", request_id: "r1", tool_name: "Bash", description: "ls", input_preview: "ls" }));
+    let row: unknown = null;
+    for (let i = 0; i < 50 && !row; i++) { await Bun.sleep(50); row = d.query("SELECT detail FROM audit WHERE peer='solo' AND action='perm_req_dropped'").get(); }
+    expect(row).toEqual({ detail: "no telegram" });
+    w.close(); d.close();
+  } finally { p.kill(); }
+  expect(await new Response(p.stderr).text()).toContain("Telegram is off");
+});
+
+test("half a Telegram configuration is refused, never silently run without the owner's approvals", async () => {
+  for (const extra of [{ TG_BOT_TOKEN: "123:abc" }, { TG_OWNER_ID: "42" }]) {
+    const p = Bun.spawn([process.execPath, MAIN], { env: env({ HUB_DB: ":memory:", HUB_PORT: String(freePort()), ...extra }), stdout: "ignore", stderr: "pipe" });
+    expect(await p.exited).toBe(1);
+    expect(await new Response(p.stderr).text()).toMatch(/TG_BOT_TOKEN and TG_OWNER_ID/);
+  }
+});

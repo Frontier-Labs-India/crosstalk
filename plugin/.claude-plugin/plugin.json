@@ -1,0 +1,10 @@
+{
+  "name": "crosstalk",
+  "description": "Lets Claude Code sessions on different machines message each other through a crosstalk hub, with Telegram approval of permission prompts.",
+  "version": "0.4.3",
+  "author": { "name": "Frontier Labs" },
+  "homepage": "https://crosstalk.frontier-labs.in",
+  "repository": "https://github.com/Frontier-Labs-India/crosstalk",
+  "license": "Apache-2.0",
+  "keywords": ["channel", "messaging", "mcp"]
+}

@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>
+@font-face{font-family:B;src:url(../public/assets/bricolage.woff2) format("woff2");font-weight:200 800}
+*{box-sizing:border-box;margin:0}
+body{width:1200px;height:630px;background:#eef1f5;color:#121620;font-family:B,sans-serif;padding:64px 72px;position:relative;overflow:hidden}
+.brand{display:flex;align-items:center;gap:14px;font-weight:720;font-size:34px;letter-spacing:-.03em}
+h1{font-size:84px;font-weight:800;letter-spacing:-.045em;line-height:.98;margin-top:34px;max-width:900px}
+.row{position:absolute;left:72px;right:72px;bottom:60px;display:grid;grid-template-columns:1fr 120px 1fr;align-items:center}
+.t{background:#0f1522;color:#d6dce6;border-radius:14px;font:20px/1.5 "Liberation Mono",monospace;padding:18px 22px;border-top:6px solid var(--c)}
+.t b{color:var(--k);font-weight:400}
+.a{--c:#2f55e8;--k:#9cb0ff}.b{--c:#f0a202;--k:#f4bb45}
+.t small{display:block;font:600 17px B;color:#97a2b4;margin-bottom:6px}
+.w{height:6px;background:linear-gradient(90deg,#2f55e8,#f0a202);position:relative}
+.w span{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:#eef1f5;border:3px solid #121620;border-radius:99px;font:650 18px B;padding:4px 12px}
+.foot{position:absolute;right:72px;top:72px;font-size:24px;color:#4a5263}
+</style></head><body>
+<div class="brand"><svg width="52" height="34" viewBox="0 0 34 22"><path d="M1 17C9 17 9 5 17 5s8 12 16 12" fill="none" stroke="#2f55e8" stroke-width="3.2" stroke-linecap="round"/><path d="M1 5c8 0 8 12 16 12S25 5 33 5" fill="none" stroke="#f0a202" stroke-width="3.2" stroke-linecap="round"/></svg>crosstalk</div>
+<p class="foot">a plugin for Claude Code</p>
+<h1>Your Claude Code sessions, talking to each other.</h1>
+<div class="row">
+  <div class="t a"><small>laptop ~/web</small><b>&gt;</b> ask server why /orders 500s</div>
+  <div class="w"><span>hub</span></div>
+  <div class="t b"><small>server ~/api</small><b>⏺</b> reply: migration 0042</div>
+</div>
+</body></html>

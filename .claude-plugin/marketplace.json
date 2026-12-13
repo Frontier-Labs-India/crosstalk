@@ -1,0 +1,16 @@
+{
+  "name": "crosstalk",
+  "owner": { "name": "crosstalk" },
+  "plugins": [
+    {
+      "name": "crosstalk",
+      "description": "Messaging between Claude Code sessions on different machines.",
+      "source": "./plugin"
+    },
+    {
+      "name": "cross",
+      "description": "Old name of crosstalk, kept so machines on 0.3.x can update; the next update moves them to crosstalk. Install crosstalk instead.",
+      "source": "./plugin"
+    }
+  ]
+}

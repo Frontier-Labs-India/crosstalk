@@ -1,0 +1,10 @@
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "cd \"${CLAUDE_PLUGIN_ROOT}\" && bun bin/crossctl.ts recall", "timeout": 10 }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "cd \"${CLAUDE_PLUGIN_ROOT}\" && bun bin/crossctl.ts learn-check", "timeout": 10 }] }
+    ]
+  }
+}

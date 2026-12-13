@@ -1,0 +1,14 @@
+[Unit]
+Description=claude-cross hub database backup
+
+[Service]
+Type=oneshot
+User=claude-cross
+Group=claude-cross
+WorkingDirectory=/var/backups/claude-cross
+ExecStart=/opt/claude-cross-hub/deploy/backup.sh
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/claude-cross /var/backups/claude-cross

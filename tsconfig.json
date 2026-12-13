@@ -1,0 +1,9 @@
+{
+  "compilerOptions": {
+    "target": "ESNext", "module": "ESNext", "moduleResolution": "bundler",
+    "strict": true, "noUncheckedIndexedAccess": true, "noEmit": true,
+    "skipLibCheck": true, "allowImportingTsExtensions": true
+  },
+  "include": ["protocol", "hub", "plugin"],
+  "exclude": ["spike", "node_modules"]
+}

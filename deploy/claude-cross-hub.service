@@ -1,0 +1,29 @@
+[Unit]
+Description=claude-cross hub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=claude-cross
+Group=claude-cross
+# systemd reads EnvironmentFile as root before dropping to User=, so the
+# root-only 0600 file is fine; the service user never needs to read it.
+EnvironmentFile=-/etc/claude-cross/hub.env
+Environment=HUB_DB=/var/lib/claude-cross/hub.db
+WorkingDirectory=/opt/claude-cross-hub
+ExecStart=/usr/local/bin/bun /opt/claude-cross-hub/hub/src/main.ts
+Restart=always
+RestartSec=2
+# creates /var/lib/claude-cross owned by the service user
+StateDirectory=claude-cross
+NoNewPrivileges=yes
+# files the hub creates (hub.db and its WAL/SHM) readable by the service user only
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/claude-cross
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

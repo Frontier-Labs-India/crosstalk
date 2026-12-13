@@ -1,0 +1,27 @@
+# crosstalk hub behind Caddy: automatic HTTPS for {$DOMAIN}. The hub (service "hub", port 47800, not published) is
+# reachable only through Caddy; X-Real-IP carries the client address (header_up replaces any value a client sent).
+{$DOMAIN} {
+	{$CADDY_TLS}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		-Server
+	}
+	# The installer bundle, published by the hub container at start (entrypoint.sh).
+	@dist path /install.sh /dl/*
+	handle @dist {
+		root * /srv/dist
+		header /install.sh Cache-Control "no-cache"
+		header /dl/version.json Cache-Control "no-cache"
+		header /dl/claude-cross.tar.gz.sha256 Cache-Control "no-cache"
+		file_server
+	}
+	handle {
+		request_body {
+			max_size 128KB
+		}
+		reverse_proxy hub:47800 {
+			header_up X-Real-IP {remote_host}
+		}
+	}
+}

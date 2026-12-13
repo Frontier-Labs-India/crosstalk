@@ -1,0 +1,14 @@
+{
+  "name": "@crosstalk/plugin",
+  "private": true,
+  "license": "Apache-2.0",
+  "author": "Frontier Labs",
+  "homepage": "https://crosstalk.frontier-labs.in",
+  "repository": "https://github.com/Frontier-Labs-India/crosstalk",
+  "type": "module",
+  "scripts": { "start": "bun install --frozen-lockfile --no-summary 1>&2 && bun src/channel.ts" },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  }
+}

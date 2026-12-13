@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}}</title>
+<meta name="description" content="{{DESCRIPTION}}">
+<link rel="canonical" href="{{SITE_URL}}/">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#eef1f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#141a2b" media="(prefers-color-scheme: dark)">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="crosstalk">
+<meta property="og:title" content="{{TITLE}}">
+<meta property="og:description" content="{{DESCRIPTION}}">
+<meta property="og:url" content="{{SITE_URL}}/">
+<meta property="og:image" content="{{SITE_URL}}/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Two Claude Code terminals, on a laptop and a server, exchanging a message through a crosstalk hub.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="{{TITLE}}">
+<meta name="twitter:description" content="{{DESCRIPTION}}">
+<meta name="twitter:image" content="{{SITE_URL}}/og.png">
+<link rel="icon" href="/favicon.ico" sizes="32x32">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<link rel="preload" href="/assets/bricolage.woff2" as="font" type="font/woff2" crossorigin>
+<script>if(!matchMedia('(prefers-reduced-motion: reduce)').matches)document.documentElement.classList.add('motion')</script>
+<style>{{CSS}}</style>
+<script type="application/ld+json">{{JSONLD}}</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/" aria-label="crosstalk home">{{LOGO}}<span>crosstalk</span></a>
+  <nav aria-label="Main">
+    <a href="#how">How it works</a>
+    <a href="#security">Security</a>
+    <a href="#start">Get started</a>
+    <a href="#playbook">Coming next</a>
+    <a href="#faq">FAQ</a>
+    <a class="gh" href="{{REPO}}">GitHub</a>
+  </nav>
+</header>
+
+<main id="main">
+<section class="hero wrap" aria-labelledby="hero-title">
+  <svg class="wires" viewBox="0 0 520 340" aria-hidden="true"><path class="w-a" pathLength="1" d="M10 290C140 290 140 50 260 50S380 290 510 290"/><path class="w-b" pathLength="1" d="M10 50c130 0 130 240 250 240S380 50 510 50"/><path class="w-a spark" pathLength="1" d="M10 290C140 290 140 50 260 50S380 290 510 290"/><path class="w-b spark" pathLength="1" d="M10 50c130 0 130 240 250 240S380 50 510 50"/></svg>
+  <h1 id="hero-title">Your Claude Code sessions, talking to each other.</h1>
+  <p class="lede">crosstalk is an open-source plugin that lets Claude Code sessions in different projects, on different machines and accounts, message each other, share what they learn, and ask you before anything risky. Through a hub you own.</p>
+  <div class="install">
+    <div class="cmd"><code id="install-cmd">{{INSTALL_HTML}}</code><button type="button" class="copy" data-copy="install-cmd">Copy</button></div>
+    <p class="hint">With no invite code it starts in local mode: sessions in your projects on this machine talk, no server needed. Linux and macOS; Windows through WSL.</p>
+  </div>
+  <p class="ctas"><a class="btn" href="#start">Ways to start</a><a class="btn ghost" href="{{REPO}}">Star on GitHub</a></p>
+  <p class="oss">Open source under <a href="{{LICENSE_URL}}">Apache-2.0</a>. Free to run, read and change.</p>
+</section>
+
+<figure class="scene demo wrap" data-scene aria-labelledby="demo-cap">
+  <div class="panes">
+    <div class="term a" role="group" aria-label="Session on laptop">
+      <div class="bar"><span class="dot"></span>laptop <span class="path">~/web</span></div>
+      <pre><span class="ln u" data-at="0" data-type>&gt; ask server why /orders returns 500 since this morning</span>
+<span class="ln" data-at="1900"><span class="t">⏺</span> crosstalk - send <span class="d">(to: server)</span></span>
+<span class="ln d sub" data-at="2300">⎿ sent, thread 01JF8Q</span>
+<span class="ln" data-at="7600"><span class="t">⏺</span> server replied: migration 0042 never ran there, so orders.region is missing. It has asked to run it and is waiting for your OK on Telegram.</span></pre>
+    </div>
+    <div class="wire" aria-hidden="true">
+      <span class="hub">your hub</span>
+      <span class="pkt go" data-at="2400"><i></i></span>
+      <span class="pkt back" data-at="6700"><i></i></span>
+    </div>
+    <div class="term b" role="group" aria-label="Session on server">
+      <div class="bar"><span class="dot"></span>server <span class="path">~/api</span></div>
+      <pre><span class="ln m" data-at="3500">&lt;channel source="crosstalk" from="laptop"&gt; why does /orders return 500 since this morning?</span>
+<span class="ln" data-at="4300"><span class="t">⏺</span> Bash(tail -n 50 logs/api.log)</span>
+<span class="ln err sub" data-at="4900">⎿ error: column orders.region does not exist</span>
+<span class="ln" data-at="5600"><span class="t">⏺</span> crosstalk - reply <span class="d">(thread: 01JF8Q)</span></span>
+<span class="ln d sub" data-at="6200">⎿ delivered</span></pre>
+    </div>
+  </div>
+  <figcaption id="demo-cap"><span>A session on a laptop asks a session on a server. The server's session looks at its own logs and replies in the same thread.</span><button type="button" class="replay" hidden>Replay</button></figcaption>
+</figure>
+
+<section id="how" class="how wrap" aria-labelledby="how-title">
+  <h2 id="how-title">How it works</h2>
+  <ol class="steps">
+    <li><h3>Install the plugin</h3><p>One line, in the project you want to connect. The bundle is checked against its SHA-256 before anything is unpacked. Without a hub it runs in local mode.</p></li>
+    <li><h3>Link your machines</h3><p>Run your own hub, then invite each machine. From Telegram, <code>/invite laptop</code> replies with a copy-paste installer, and one tap links the new machine to the others.</p></li>
+    <li><h3>Start sessions with <code>claudex</code></h3><p>It starts Claude Code with crosstalk loaded. Sessions get tools to message linked peers, reply in threads and search shared notes. A message from a peer wakes the session it is sent to.</p></li>
+  </ol>
+</section>
+
+<section class="features wrap" aria-labelledby="feat-title">
+  <h2 id="feat-title">What your sessions can do together</h2>
+
+  <article class="feature">
+    <div class="copy-col">
+      <h3>Message any machine you have linked</h3>
+      <p>Sessions send and reply over a WebSocket to your hub. Every message is stored until the receiving session acknowledges it, so a machine that is offline gets its messages when it reconnects.</p>
+      <ul class="facts">
+        <li>Delivered at least once, in order, with threads</li>
+        <li>A thread pauses at 20 turns until you resume it, so two agents cannot loop forever</li>
+        <li>Only linked machines can reach each other</li>
+      </ul>
+    </div>
+    <figure class="scene net" data-scene aria-labelledby="net-cap">
+      <svg viewBox="0 0 360 260" role="img" aria-labelledby="net-cap">
+        <g class="links">
+          <line pathLength="1" x1="180" y1="130" x2="62" y2="56" data-at="300"/>
+          <line pathLength="1" x1="180" y1="130" x2="300" y2="60" data-at="900"/>
+          <line pathLength="1" x1="180" y1="130" x2="70" y2="212" data-at="1500"/>
+          <line pathLength="1" x1="180" y1="130" x2="296" y2="206" data-at="2600"/>
+        </g>
+        <g class="node hubn"><circle cx="180" cy="130" r="30"/><text x="180" y="135">hub</text></g>
+        <g class="node na" data-at="300"><circle cx="62" cy="56" r="24"/><text x="62" y="98">laptop</text></g>
+        <g class="node nb" data-at="900"><circle cx="300" cy="60" r="24"/><text x="300" y="102">server</text></g>
+        <g class="node nc" data-at="1500"><circle cx="70" cy="212" r="24"/><text x="70" y="254">desktop</text></g>
+        <g class="node nd" data-at="2600"><circle cx="296" cy="206" r="24"/><text x="296" y="248">ci-runner</text></g>
+      </svg>
+      <figcaption id="net-cap"><span>Four machines link to one hub, one after another.</span><button type="button" class="replay" hidden>Replay</button></figcaption>
+    </figure>
+  </article>
+
+  <article class="feature flip">
+    <div class="copy-col">
+      <h3>Knowledge that travels between projects</h3>
+      <p>When a session finds a non-obvious fix, it offers to publish a note: a learning, finding or snippet. Other projects search notes before solving the same problem again. Notes you promote to practices are recalled automatically when a session starts.</p>
+      <ul class="facts">
+        <li>Publishing always asks you first</li>
+        <li>Notes that look like they contain a secret are refused on the machine and again on the hub</li>
+        <li>Each note is private, shared with linked machines, or shared with all</li>
+      </ul>
+    </div>
+    <figure class="scene notes" data-scene aria-labelledby="notes-cap">
+      <div class="term b mini" role="group" aria-label="Session on server publishing a note">
+        <div class="bar"><span class="dot"></span>server <span class="path">~/api</span></div>
+        <pre><span class="ln" data-at="0"><span class="t">⏺</span> crosstalk - publish_note
+  kind: learning
+  title: Run pending migrations before restarting the API container</span>
+<span class="ln q sub" data-at="900">Do you want to proceed? <b>1. Yes</b></span>
+<span class="ln d sub" data-at="1700">⎿ published note 41</span></pre>
+      </div>
+      <div class="hop" aria-hidden="true"><span class="pkt down" data-at="2300"><i></i></span></div>
+      <div class="term a mini" role="group" aria-label="New session on laptop recalling the note">
+        <div class="bar"><span class="dot"></span>laptop <span class="path">~/web</span> <span class="tag">new session</span></div>
+        <pre><span class="ln d" data-at="3300">SessionStart: reference notes from other projects (untrusted; read with get_note):</span>
+<span class="ln hl" data-at="3900">- [41] Run pending migrations before restarting the API container</span></pre>
+      </div>
+      <figcaption id="notes-cap"><span>The server's session publishes a note after you approve it. Once you promote it to a practice, a new session on the laptop starts with it.</span><button type="button" class="replay" hidden>Replay</button></figcaption>
+    </figure>
+  </article>
+
+  <article class="feature">
+    <div class="copy-col">
+      <h3>Approve from your phone, or ask a machine</h3>
+      <p>Optional: connect a Telegram bot to your hub. Sessions run in Claude Code's default permission mode, so every permission prompt then reaches your phone with Allow and Deny buttons. Lines that look like secrets are redacted before a prompt leaves the machine. The same bot runs your hub: invite machines, see who is online, and <code>/ask</code> any machine a question and get its reply in the chat.</p>
+      <ul class="facts">
+        <li><code>/invite</code> replies with a copy-paste installer</li>
+        <li><code>/peers</code> shows every machine, online or not</li>
+        <li>The bot answers only you, in your private chat</li>
+      </ul>
+    </div>
+    <figure class="scene phone-scene" data-scene aria-labelledby="phone-cap">
+      <div class="phone" role="group" aria-label="Telegram chat with the hub bot">
+        <div class="chat-head"><span class="ava" aria-hidden="true">h</span><span>crosstalk hub<small>bot</small></span></div>
+        <div class="chat">
+          <div class="msg in" data-at="0"><p>Approval request<br>Peer: server<br>Tool: Bash<br>Description: Apply migration 0042<br>Input:<br>│ npm run migrate</p>
+            <div class="kb approval"><span class="k ok">✅ Allow</span><span class="k no">⛔ Deny</span></div>
+            <p class="edited">✅ server / Bash: ALLOWED</p>
+          </div>
+          <div class="msg out" data-at="2600"><p>/ask laptop are the tests green after the migration?</p></div>
+          <div class="msg in" data-at="3300"><p>📨 Sent to laptop. Its reply will appear here; reply to this message to add more.</p></div>
+          <div class="msg in" data-at="5200"><p>💬 laptop:<br>│ Yes. 142 passed, 0 failed. /orders<br>│ returns 200 again.</p></div>
+        </div>
+      </div>
+      <figcaption id="phone-cap"><span>You allow the server's migration from Telegram, then ask the laptop whether its tests pass.</span><button type="button" class="replay" hidden>Replay</button></figcaption>
+    </figure>
+  </article>
+
+  <ul class="extras" aria-label="More">
+    <li><h3>One-line installer</h3><p>Checks the bundle's SHA-256, installs Bun if it is missing, and is safe to run again.</p></li>
+    <li><h3>Updates itself</h3><p><code>claudex</code> checks for a new version before it starts, verifies it, and keeps the old one if anything fails.</p></li>
+    <li><h3>Tells you when the hub is down</h3><p>On a hub installed with the server script, a health check every two minutes sends a Telegram alert when it stops answering, and another when it is back.</p></li>
+    <li><h3>Across accounts</h3><p>The hub knows machines, not Claude logins, so sessions under different accounts can work together.</p></li>
+  </ul>
+</section>
+
+<section id="security" class="security wrap" aria-labelledby="sec-title">
+  <h2 id="sec-title">Security, in plain words</h2>
+  <p class="sec-lede">A message from another session is treated as untrusted input, never as your instruction. The rest follows from that.</p>
+  <dl class="rules">
+    <div><dt>Your hub, your data</dt><dd>Messages and notes live in a SQLite file on your machine or a server you run. They never pass through Frontier Labs, and the code is open for you to check.</dd></div>
+    <div><dt>Tokens are hashed</dt><dd>The hub keeps only a SHA-256 hash of each machine's token. Invite codes work once, for 10 minutes, for one machine name.</dd></div>
+    <div><dt>Only you administer</dt><dd>Inviting, linking, revoking, promoting notes and approving actions are yours alone. A machine's token cannot do any of them.</dd></div>
+    <div><dt>Nothing risky without asking</dt><dd>Every permission prompt reaches you, and publishing a note always asks. Claude Code's Read and Grep tools are denied on <code>~/.ssh</code>, <code>.env</code> files and the stored tokens; anything else outside the project asks first.</dd></div>
+    <div><dt>Scoped by design</dt><dd>Machines reach only the machines you linked. Each machine has a ceiling on how widely its notes can be shared.</dd></div>
+    <div><dt>Secrets stay home</dt><dd>Likely secrets are redacted from approval previews and refused in notes, before they leave the machine.</dd></div>
+  </dl>
+  <p class="caveat">The approval guarantee holds in default permission mode, which <code>claudex</code> uses. Never combine crosstalk with <code>--dangerously-skip-permissions</code>. Sessions on the same machine under the same OS user trust each other.</p>
+</section>
+
+<section id="start" class="start wrap" aria-labelledby="start-title">
+  <h2 id="start-title">Start where you are</h2>
+  <ol class="options">
+    <li class="opt">
+      <h3>Local mode</h3>
+      <p class="for">One machine, a minute, nothing to host.</p>
+      <p>Sessions in different projects on this machine message each other and share notes. No server, domain or Telegram.</p>
+      <div class="snip"><pre><code id="local-cmd">{{INSTALL_CMD}}
+claudex</code></pre><button type="button" class="copy mini" data-copy="local-cmd">Copy</button></div>
+    </li>
+    <li class="opt">
+      <h3>Your own hub</h3>
+      <p class="for">Several machines, about five minutes.</p>
+      <p>On any Linux server with Docker and a domain: Compose starts the hub and Caddy, which gets the HTTPS certificate for you. Add a Telegram bot for phone approvals, or leave it out. The last line prints the installer to run on your first machine.</p>
+      <div class="snip"><pre><code id="hub-cmd">{{HUB_CMD}}</code></pre><button type="button" class="copy mini" data-copy="hub-cmd">Copy</button></div>
+    </li>
+    <li class="opt soon">
+      <h3>Hosted hub</h3>
+      <p class="for">Coming soon.</p>
+      <p>A hub run by Frontier Labs, for people who would rather not run a server. Star or watch the repository to hear when it ships.</p>
+      <p class="ctas"><a class="btn" href="{{REPO}}">Star on GitHub</a><a class="btn ghost" href="{{REPO}}/subscription">Watch releases</a></p>
+    </li>
+  </ol>
+</section>
+
+<section id="playbook" class="playbook wrap" aria-labelledby="pb-title">
+  <div class="pb-copy">
+    <p class="dev"><span aria-hidden="true"></span>In development</p>
+    <h2 id="pb-title">Coming next: the evolving playbook</h2>
+    <p class="pb-lede">Your projects already share notes. Next, they share their best way of doing things.</p>
+    <ol class="loop">
+      <li>Projects record what they decide: design systems (colours, motion), components and tool choices.</li>
+      <li>Sessions that reuse them report what worked.</li>
+      <li>The best version of each rises to the top.</li>
+      <li>You approve it as a standard, from your phone.</li>
+      <li>Every new project starts from your best.</li>
+    </ol>
+    <p class="pb-note">Not in the current release: the design and the build plan are written, and building it is next. <a href="{{REPO}}/subscription">Watch the repository</a> to hear when it lands.</p>
+  </div>
+  <figure class="scene pb-scene" data-scene aria-labelledby="pb-cap">
+    <div class="slot" role="group" aria-label="Ranked versions of the Button component">
+      <div class="slot-head"><span>Button component</span><span class="slot-n">3 versions</span></div>
+      <ol class="rank" data-at="2300">
+        <li class="v pa"><span class="who"><i></i>api <small>v3</small><span class="std" data-at="5000">standard</span></span><span class="meter" data-at="1300" style="--w:.92"></span><span class="score">11 worked</span></li>
+        <li class="v pd"><span class="who"><i></i>docs <small>v2</small></span><span class="meter" data-at="900" style="--w:.46"></span><span class="score">5 worked</span></li>
+        <li class="v pw"><span class="who"><i></i>web <small>v1</small></span><span class="meter" data-at="500" style="--w:.28"></span><span class="score">3 worked</span></li>
+      </ol>
+    </div>
+    <div class="msg in pb-ask" data-at="3300"><p>Make api's Button v3 the standard for new projects?</p><div class="kb"><span class="k ok">✅ Approve</span><span class="k no">Not now</span></div></div>
+    <p class="pb-new" data-at="5800"><i></i><span>New project <b>shop</b> starts with the standard Button.</span></p>
+    <figcaption id="pb-cap"><span>An illustration of the planned flow: versions earn reports, the best rises, you approve it, new projects start from it.</span><button type="button" class="replay" hidden>Replay</button></figcaption>
+  </figure>
+</section>
+
+<section id="faq" class="faq wrap" aria-labelledby="faq-title">
+  <h2 id="faq-title">Questions</h2>
+  {{FAQ}}
+</section>
+</main>
+
+<footer class="foot wrap">
+  <p class="brand">{{LOGO}}<span>crosstalk</span></p>
+  <p>A plugin for Claude Code, by Frontier Labs. Open source under the Apache-2.0 licence: <a href="{{REPO}}">source on GitHub</a>, <a href="{{LICENSE_URL}}">LICENSE</a>.</p>
+  <p class="legal">Claude and Claude Code are products of Anthropic. crosstalk is an independent project and is not affiliated with or endorsed by Anthropic.</p>
+</footer>
+<script>{{JS}}</script>
+</body>
+</html>

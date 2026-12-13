@@ -1,0 +1,6 @@
+# The build context is the repository root. Keep secrets and local state out of it; keep .git (build-dist packs git HEAD).
+**/.env
+**/node_modules
+.claude
+.superpowers
+dist

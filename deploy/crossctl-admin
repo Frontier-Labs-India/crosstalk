@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Runs the hub admin CLI as the service user against the production DB.
+# Must be run as root (reads root-only /etc/claude-cross/hub.env).
+set -euo pipefail
+DB="$(grep '^HUB_DB=' /etc/claude-cross/hub.env | tail -1 || true)"
+# Run from the root-owned app dir: bun auto-loads .env and bunfig.toml from the cwd.
+cd /opt/claude-cross-hub
+# HUB_PUBLIC_URL (install-hub.sh's domain drop-in) so invite lines name this hub.
+PUB="$(sed -n 's/^Environment=\(HUB_PUBLIC_URL=https:\/\/[A-Za-z0-9.-]*\)$/\1/p' /etc/systemd/system/claude-cross-hub.service.d/domain.conf 2>/dev/null | tail -1 || true)"
+exec sudo -u claude-cross env "${DB:-HUB_DB=/var/lib/claude-cross/hub.db}" ${PUB:+"$PUB"} /usr/local/bin/bun /opt/claude-cross-hub/hub/src/admin.ts "$@"

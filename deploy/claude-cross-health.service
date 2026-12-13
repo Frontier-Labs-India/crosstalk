@@ -1,0 +1,21 @@
+[Unit]
+Description=claude-cross hub health check (Telegram alert on down/up and cert expiry)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Its own throwaway user: never the hub's, which can read hub.db.
+DynamicUser=yes
+# TG_BOT_TOKEN and TG_OWNER_ID; read by systemd as root, as for the hub. The script never prints the token.
+EnvironmentFile=-/etc/claude-cross/hub.env
+ExecStart=/opt/claude-cross-hub/deploy/health-check.sh
+# /var/lib/claude-cross-health: last state, consecutive failures, day of the last cert alert
+StateDirectory=claude-cross-health
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+InaccessiblePaths=-/var/lib/claude-cross -/var/backups/claude-cross
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

@@ -1,0 +1,55 @@
+# On a v* tag: test, build the installer dist for the GitHub Release origin, publish it as release assets.
+# Assets (flat, served at <repo>/releases/latest/download/): install.sh, claude-cross.tar.gz (+ .sha256), version.json.
+# The legacy names are kept: 0.3.x installers fetch claude-cross.tar.gz and claude-cross.tar.gz.sha256.
+# Only the publish job holds a write token, and it runs no repo code: it uploads what the read-only build job made.
+# Actions are pinned to full commit SHAs.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions: {}
+jobs:
+  build:
+    if: github.repository == 'Frontier-Labs-India/crosstalk' # a tag on a fork or mirror publishes nothing
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0 # install.test.ts reads older revisions of install.sh
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: 1.4.5
+      - name: Tag matches plugin version
+        run: |
+          v="$(sed -n 's/^ *"version": *"\([0-9.]*\)".*/\1/p' plugin/.claude-plugin/plugin.json)"
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME does not match plugin.json version $v" >&2; exit 1; }
+      - run: bun install --frozen-lockfile
+      - run: bun test
+      - name: Build dist
+        run: |
+          bash scripts/build-dist.sh --base "https://github.com/$GITHUB_REPOSITORY/releases/latest/download" dist
+          mkdir assets && cp dist/install.sh dist/dl/claude-cross.tar.gz dist/dl/claude-cross.tar.gz.sha256 dist/dl/version.json assets/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dist
+          path: assets/
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # gh release create
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dist
+          path: assets
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "crosstalk $GITHUB_REF_NAME" --generate-notes \
+            assets/install.sh assets/claude-cross.tar.gz assets/claude-cross.tar.gz.sha256 assets/version.json

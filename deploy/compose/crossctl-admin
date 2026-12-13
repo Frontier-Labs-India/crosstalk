@@ -1,0 +1,4 @@
+#!/bin/sh
+# The hub's owner CLI inside the container: docker compose exec hub crossctl-admin <command> (see crossctl-admin help).
+export HUB_PUBLIC_URL="${PUBLIC_URL:-https://$DOMAIN}"
+cd /app && exec bun --no-env-file /app/hub/src/admin.ts "$@"

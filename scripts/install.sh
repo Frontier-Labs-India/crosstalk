@@ -1,0 +1,295 @@
+#!/usr/bin/env bash
+# crosstalk one-line installer:
+#   curl -fsSL https://hub.authcha.cloud/install.sh | bash -s -- <invite-code> <peer-name>
+#   curl -fsSL https://hub.authcha.cloud/install.sh | bash      (no code: local mode, see crossctl local)
+# Safe to re-run. Never prints the peer token.
+# `install.sh --refresh` (run by `crossctl update`, with CROSS_SHA256 from version.json) only replaces the bundle and
+# re-registers the plugin: no bun install, no join, no rc edits. Its origin is the one pinned in
+# ~/.local/share/claude-cross/update.json at install time (R28); CROSS_BASE is ignored there.
+set -euo pipefail
+
+# Everything runs inside main, called on the last line: under `curl | bash` the script arrives on stdin,
+# so a partial download never runs, and children get </dev/null so none can swallow the rest of the script.
+main() {
+BASE="${CROSS_BASE:-https://hub.authcha.cloud}"      # where install.sh and the bundle are served
+HUB="${CROSS_HUB_URL:-https://hub.authcha.cloud}"    # hub that enrols this peer
+DEST="$HOME/.local/share/claude-cross"
+RC_LINE='source ~/.local/share/claude-cross/scripts/claudex.sh'
+
+say() { printf 'crosstalk: %s\n' "$*"; }
+die() { printf 'crosstalk: %s\n' "$*" >&2; exit 1; }
+
+sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+
+# R28: updates come only from the origin pinned at install time, never from a project's peer config or the environment.
+# https://host[:port] plus optional plain path segments (no dot segments); plain http only for 127.0.0.1/localhost with
+# CROSS_DEV=1 (tests). A bare origin serves the bundle under /dl (the hub); one with a path is the download dir itself
+# (a GitHub release's latest/download, whose assets are flat). plugin/src/update.ts (pinnedBase, dlBase) does the same.
+check_base() {
+  if ! [[ "$1/" =~ /\.+/ ]]; then
+    [[ "$1" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~-]+)*$ ]] && return 0
+    [ "${CROSS_DEV:-}" = 1 ] && [[ "$1" =~ ^http://(127\.0\.0\.1|localhost)(:[0-9]+)?(/[A-Za-z0-9._~-]+)*$ ]] && return 0
+  fi
+  die "refusing update origin '$1': must be https://host[/path]"
+}
+
+# `claude plugin …` with a hard limit (CROSS_CLAUDE_TIMEOUT s, default 60), in plain bash because macOS has no timeout(1).
+# Polls in the foreground instead of a background watcher, so no sleep or watcher process outlives cl().
+cl() {
+  claude "$@" </dev/null & local p=$! rc=0 n=$(( ${CROSS_CLAUDE_TIMEOUT:-60} * 10 ))
+  while kill -0 "$p" 2>/dev/null; do
+    if [ "$n" -le 0 ]; then kill "$p" 2>/dev/null || true; break; fi
+    sleep 0.1; n=$((n - 1))
+  done
+  wait "$p" || rc=$?
+  [ "$rc" = 0 ] || printf 'crosstalk: claude plugin %s failed (exit %s)\n' "$*" "$rc" >&2
+  return "$rc"
+}
+
+# Marketplace refresh + reinstall. Claude Code runs the plugin from a cached copy keyed by version, and `plugin update`
+# does not refresh it while the version is unchanged, so this reinstalls to pick up the new code (from the next session
+# start). Explicit || return: under `if ! register`, set -e does not apply inside the function.
+# Before 0.4.0 the plugin was cross@claude-cross: that plugin and marketplace are removed first (best effort), and the
+# token, its env file and project .claude/cross.json stay as they are. A pre-rename bundle (the restore path below) is
+# registered under its own old id. Names are matched as whole listing lines: a marketplace's "Source: Folder (...)"
+# line shows ~/.local/share/claude-cross. On success the id is recorded in $DEST/.plugin-id (crossctl update reads it).
+has() { printf '%s\n' "$1" | grep -E "(^|[[:space:]])$2[[:space:]]*\$" >/dev/null; }
+register() {
+  local mp=crosstalk id=crosstalk@crosstalk mks pls
+  if grep -q '"claude-cross"' "$DEST/.claude-plugin/marketplace.json" 2>/dev/null; then mp=claude-cross id=cross@claude-cross; fi
+  mks="$(cl plugin marketplace list 2>/dev/null || true)"
+  pls="$(cl plugin list 2>/dev/null || true)"
+  # unconditional (a listing can fail), errors ignored and silenced: absent is fine
+  if [ "$mp" = crosstalk ]; then
+    cl plugin uninstall cross@claude-cross >/dev/null 2>&1 || true
+    cl plugin marketplace remove claude-cross >/dev/null 2>&1 || true
+  else # restoring a pre-rename bundle after a failed new install: drop what that attempt registered
+    cl plugin uninstall crosstalk@crosstalk >/dev/null 2>&1 || true
+    cl plugin marketplace remove crosstalk >/dev/null 2>&1 || true
+  fi
+  if has "$mks" "$mp"; then
+    say "marketplace $mp already added; refreshing it"
+    cl plugin marketplace update "$mp" || return 1
+  else
+    cl plugin marketplace add "$DEST" || return 1
+  fi
+  if has "$pls" "$id"; then
+    say "plugin $id already installed; reinstalling it"
+    cl plugin uninstall "$id" || return 1
+  fi
+  cl plugin install "$id" || return 1
+  # Both plugins installed would mean two hub connections for one peer. The plugin running as the old id stays inert
+  # under the new claudex (channel.ts idMismatch), but without .plugin-id the next crossctl update retries the removal.
+  if [ "$mp" = crosstalk ] && has "$(cl plugin list 2>/dev/null || true)" 'cross@claude-cross'; then
+    cl plugin uninstall cross@claude-cross >/dev/null 2>&1 || true
+    if has "$(cl plugin list 2>/dev/null || true)" 'cross@claude-cross'; then
+      printf 'crosstalk: the old plugin cross@claude-cross is still installed; the next update retries (or run: claude plugin uninstall cross@claude-cross)\n' >&2
+      return 0
+    fi
+  fi
+  echo "$id" > "$DEST/.plugin-id"
+}
+
+# One refresh at a time: mkdir is atomic everywhere. A lock is stale only if its recorded owner is dead, or it is older
+# than 20 minutes (above a refresh's worst case). No pid yet (caught between mkdir and the pid write) counts as held.
+# Takeover renames the stale lock away first, so of several contenders only one wins; losers skip. Returns 1 if held.
+lock() {
+  local L="$DEST.lock" pid
+  if ! mkdir "$L" 2>/dev/null; then
+    if [ -z "$(find "$L" -maxdepth 0 -mmin +20 2>/dev/null)" ]; then
+      pid="$(cat "$L/pid" 2>/dev/null || true)"
+      if [ -z "$pid" ] || kill -0 "$pid" 2>/dev/null; then return 1; fi
+    fi
+    mv "$L" "$L.stale.$$" 2>/dev/null || return 1
+    rm -rf "$L.stale.$$"
+    mkdir "$L" 2>/dev/null || return 1
+  fi
+  { echo $$ > "$L/pid.$$" && mv "$L/pid.$$" "$L/pid"; } 2>/dev/null || return 1
+  [ "$(cat "$L/pid" 2>/dev/null)" = "$$" ] || return 1
+  LOCKED=1
+  rm -rf "$(dirname "$DEST")"/.claude-cross.?????? # temp dirs of an interrupted refresh
+}
+
+# Download, verify, unpack beside $DEST (same filesystem, so the swap is two renames), swap in, register. Any failure
+# leaves the previous install in place; if Claude Code refuses the new bundle, the old one is put back and re-registered.
+# $DEST/.refresh-pending marks a swapped-in bundle whose registration has not completed; crossctl update retries it.
+refresh() {
+  mkdir -p "$(dirname "$DEST")"
+  LOCKED=0 TMP=""
+  trap '[ -z "$TMP" ] || rm -rf "$TMP"; [ "$LOCKED" != 1 ] || [ "$(cat "$DEST.lock/pid" 2>/dev/null)" != "$$" ] || rm -rf "$DEST.lock"' EXIT
+  if ! lock; then
+    [ "$1" = quiet-skip ] || die "another crosstalk install or update is running; try again shortly"
+    say "another update is running; skipping"
+    exit 0
+  fi
+  TMP="$(mktemp -d "$(dirname "$DEST")/.claude-cross.XXXXXX")"
+  local dl="$BASE"
+  [[ "$BASE" =~ ^https?://[^/]+$ ]] && dl="$BASE/dl"
+  say "downloading $dl/claude-cross.tar.gz"
+  curl -fsSL --proto-redir =https --connect-timeout 3 --max-time 120 --speed-limit 10240 --speed-time 5 "$dl/claude-cross.tar.gz" -o "$TMP/claude-cross.tar.gz" </dev/null || die "download of $dl/claude-cross.tar.gz failed"
+  local want="${CROSS_SHA256:-}"
+  if [ -z "$want" ]; then
+    curl -fsSL --proto-redir =https --connect-timeout 3 --max-time 30 "$dl/claude-cross.tar.gz.sha256" -o "$TMP/sum" </dev/null || die "download of the checksum failed"
+    want="$(cut -d' ' -f1 "$TMP/sum")"
+  fi
+  [ "$(sha256 "$TMP/claude-cross.tar.gz")" = "$want" ] || die "checksum mismatch for claude-cross.tar.gz; not installing"
+  mkdir "$TMP/x"
+  tar xzf "$TMP/claude-cross.tar.gz" -C "$TMP/x" || die "cannot unpack claude-cross.tar.gz; not installing"
+  [ -f "$TMP/x/plugin/.claude-plugin/plugin.json" ] || die "bundle has no plugin/.claude-plugin/plugin.json; not installing"
+  printf '{"base":"%s"}\n' "$BASE" > "$TMP/x/update.json"
+  : > "$TMP/x/.refresh-pending"
+  if [ -e "$DEST" ]; then mv "$DEST" "$TMP/old"; fi
+  mv "$TMP/x" "$DEST" || { [ ! -e "$TMP/old" ] || mv "$TMP/old" "$DEST"; die "cannot move the new bundle into $DEST"; }
+  # local/ (local mode's hub database) moves along at once: $TMP is deleted on exit, and it must never go with it.
+  if [ -d "$TMP/old/local" ] && ! mv "$TMP/old/local" "$DEST/local"; then
+    rm -rf "$DEST"; mv "$TMP/old" "$DEST"; die "cannot carry $DEST/local into the new bundle; previous version kept"
+  fi
+  say "unpacked to $DEST"
+  if ! register; then
+    if [ -e "$TMP/old" ]; then
+      { [ ! -d "$DEST/local" ] || mv "$DEST/local" "$TMP/old/local"; } && rm -rf "$DEST" && mv "$TMP/old" "$DEST" \
+        || die "Claude Code did not accept the new plugin, and the previous files could not be put back"
+      register >/dev/null 2>&1 || die "Claude Code did not accept the new plugin, nor the previous version's files (put back); run: crossctl update"
+      die "Claude Code did not accept the new plugin; previous version restored"
+    fi
+    die "Claude Code did not accept the plugin"
+  fi
+  rm -f "$DEST/.refresh-pending"
+}
+
+if [ "${1:-}" = --refresh ]; then
+  command -v claude >/dev/null 2>&1 || die "'claude' (Claude Code) is not on PATH"
+  command -v curl >/dev/null 2>&1 || die "'curl' is required"
+  BASE="$(sed -n 's/.*"base" *: *"\([^"]*\)".*/\1/p' "$DEST/update.json" 2>/dev/null || true)"
+  [ -n "$BASE" ] || die "no update origin in $DEST/update.json; re-run the installer"
+  check_base "$BASE"
+  refresh quiet-skip
+  return
+fi
+check_base "$BASE"
+
+# Friendly output for the one-line install (--refresh above stays as it was): colours and a spinner only when stdout
+# is a terminal and NO_COLOR is unset; plain "crosstalk: ..." lines otherwise (logs, pipes, tests).
+FANCY=0 B="" G="" R="" D="" Z=""
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+  FANCY=1 B=$'\e[1m' G=$'\e[32m' R=$'\e[31m' D=$'\e[2m' Z=$'\e[0m'
+  say() { printf '  %s%s%s\n' "$D" "$*" "$Z"; }
+  die() { printf '%s\xe2\x9c\x97 %s%s\n' "$R" "$*" "$Z" >&2; exit 1; }
+fi
+N=0
+step() { N=$((N + 1)); if [ "$FANCY" = 1 ]; then printf '%s[%d/4] %s%s\n' "$B" "$N" "$1" "$Z"; else say "[$N/4] $1"; fi; }
+ok() { if [ "$FANCY" = 1 ]; then printf '  %s\xe2\x9c\x93%s %s\n' "$G" "$Z" "$1"; else say "$1"; fi; }
+# Runs "$@" behind a spinner on a terminal, its output kept in a log that is shown only if it fails; elsewhere it just
+# runs "$@". The subshell gets its own EXIT trap (refresh's lock cleanup), so ours is never replaced.
+spin() {
+  local msg="$1"; shift
+  if [ "$FANCY" != 1 ]; then "$@"; return; fi
+  local log p i=0 rc=0 f=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+  log="$(mktemp)"
+  ( "$@" ) >"$log" 2>&1 </dev/null & p=$!
+  # A background job ignores Ctrl-C in a script, so pass it on: stop the step instead of leaving it running.
+  # The step's own children (curl, claude, bun) may still finish; waiting lets refresh's EXIT trap release its lock.
+  trap 'kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; printf "\n"; rm -f "$log"; exit 130' INT
+  while kill -0 "$p" 2>/dev/null; do printf '\r  %s %s' "${f[i++ % 10]}" "$msg"; sleep 0.1; done
+  trap - INT
+  wait "$p" || rc=$?
+  if [ "$rc" = 0 ]; then printf '\r  %s\xe2\x9c\x93%s %s\n' "$G" "$Z" "$msg"
+  else printf '\r  %s\xe2\x9c\x97%s %s\n' "$R" "$Z" "$msg"; sed 's/^/    /' "$log" >&2; fi
+  rm -f "$log"
+  return "$rc"
+}
+
+USAGE="usage: curl -fsSL $BASE/install.sh | bash -s -- <invite-code> <machine-name>   (get the line from your hub: /invite in its Telegram bot, or crossctl-admin invite <name>)
+       curl -fsSL $BASE/install.sh | bash   (no code: local mode, sessions on this machine only)"
+NAME_OK='^[a-z0-9][a-z0-9._@-]{0,62}$'
+[ $# -le 2 ] || die "$USAGE"
+CODE="${1:-}" PEER="${2:-}" LOCAL=0
+if [ -z "$CODE" ]; then
+  LOCAL=1 # no invite code: local mode (crossctl local), a hub on 127.0.0.1 for this machine's sessions
+elif [ -z "$PEER" ]; then
+  # Under curl | bash stdin is the script itself: ask on the terminal, and only if there is one.
+  { : </dev/tty; } 2>/dev/null || die "$USAGE"
+  while :; do
+    read -rp "Name for this machine (e.g. laptop, api-server): " PEER </dev/tty || die "$USAGE"
+    [[ "$PEER" =~ $NAME_OK ]] && break
+    printf "invalid name '%s': use lowercase letters, digits, . _ @ - (no spaces)\n" "$PEER" >&2
+  done
+fi
+[ "$LOCAL" = 1 ] || [[ "$PEER" =~ $NAME_OK ]] || die "invalid peer name '$PEER' (lowercase letters, digits, . _ @ -)"
+# A build with no default hub (the public page): an invite code only makes sense for the hub that issued it.
+[ "$LOCAL" = 1 ] || [ -n "$HUB" ] || die "no hub to join: run the installer your hub serves (https://<your-hub>/install.sh), or set CROSS_HUB_URL=https://<your-hub> before this command"
+
+step "Checking requirements"
+command -v claude >/dev/null 2>&1 || die "'claude' (Claude Code) is not on PATH; install it first: https://docs.claude.com/en/docs/claude-code"
+command -v curl >/dev/null 2>&1 || die "'curl' is required; install it with your package manager and re-run"
+ok "Claude Code and curl found"
+
+BUN_INSTALL_URL="${CROSS_BUN_INSTALL_URL:-https://bun.sh/install}"
+if ! command -v bun >/dev/null 2>&1; then
+  say "bun not found: installing it with the official script (curl -fsSL $BUN_INSTALL_URL | bash)"
+  # The inner bash reads its script from the pipe; only curl gets </dev/null.
+  spin "Installing bun" bash -c 'curl -fsSL --proto-redir =https "$1" </dev/null | bash' _ "$BUN_INSTALL_URL"
+  export PATH="${BUN_INSTALL:-$HOME/.bun}/bin:$PATH" # for the rest of this run
+  command -v bun >/dev/null 2>&1 || die "bun install failed; install it from https://bun.sh and re-run this line"
+  say "installed bun $(bun --version) (open a new shell, or add ~/.bun/bin to PATH, to use it later)"
+fi
+
+step "Installing the crosstalk plugin"
+spin "Downloading, verifying and registering with Claude Code" refresh install
+
+if [ "$LOCAL" = 1 ]; then
+  step "Starting local mode (a hub on 127.0.0.1, no server needed)"
+  # From the install dir (never the project's bunfig.toml/.env); CROSS_LOCAL_PORT overrides the default port 47801.
+  P="$PWD"
+  (cd "$DEST" && CROSS_PROJECT_DIR="$P" bun --no-env-file plugin/bin/crossctl.ts local ${CROSS_LOCAL_PORT:+--port "$CROSS_LOCAL_PORT"} </dev/null) \
+    || die "local mode did not start (see the line above)"
+elif [ -f "$HOME/.claude/channels/cross/$PEER.env" ]; then
+  step "Joining the hub as $PEER"
+  # Already joined: the code still gets one try with --force. The hub hands out a token for a name that already exists
+  # only for a rotation code (/rotate <peer>), which has already invalidated the old token, so replacing it is right.
+  # Anything else (the used code of a plain re-run, an invite for a taken name) is refused without writing anything
+  # and without burning the code, and the existing credentials stay. Assumes the token file is for this hub (one hub).
+  # Run from an empty directory: join writes .claude/cross.json in its cwd, and the project's (with its tags) must stay.
+  # crossctl's messages never contain the token.
+  JD="$(mktemp -d)"
+  if why="$(cd "$JD" && bun "$DEST/plugin/bin/crossctl.ts" join "$CODE" --name "$PEER" --hub "$HUB" --force </dev/null 2>&1 >/dev/null)"; then
+    ok "already joined as $PEER; the code was a rotation code: new token saved to ~/.claude/channels/cross/$PEER.env"
+  else
+    say "already joined as $PEER (credentials in ~/.claude/channels/cross/$PEER.env); code not accepted (${why#crossctl: }), keeping the existing credentials"
+  fi
+  rm -rf "$JD"
+  mkdir -p .claude
+  [ -f .claude/cross.json ] || printf '{"peer":"%s"}\n' "$PEER" > .claude/cross.json
+else
+  step "Joining the hub as $PEER"
+  HINT="could not join (see the line above); if the code was refused or expired, get a fresh line with /invite in the hub's Telegram bot (codes are single use, 10 minutes)"
+  if [ "$FANCY" = 1 ]; then
+    spin "Exchanging the invite code for a token" bun "$DEST/plugin/bin/crossctl.ts" join "$CODE" --name "$PEER" --hub "$HUB" || die "$HINT"
+  else
+    bun "$DEST/plugin/bin/crossctl.ts" join "$CODE" --name "$PEER" --hub "$HUB" </dev/null || die "$HINT"
+  fi
+fi
+
+step "Setting up the claudex command"
+for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
+  if [ -f "$rc" ] && ! grep -qF "$RC_LINE" "$rc"; then
+    printf '\n%s\n' "$RC_LINE" >> "$rc"
+    ok "added claudex to $rc"
+  fi
+done
+
+VER="$(sed -n 's/.*"version" *: *"\([^"]*\)".*/\1/p' "$DEST/plugin/.claude-plugin/plugin.json" 2>/dev/null || true)"
+if [ "$FANCY" = 1 ]; then LINE="${D}$(printf '%.0s\xe2\x94\x80' {1..60})${Z}"; else LINE="$(printf '%.0s-' {1..60})"; fi
+printf '\n%s\n %s\xe2\x9c\x93 crosstalk is ready%s\n' "$LINE" "$G$B" "$Z"
+if [ "$LOCAL" = 1 ]; then
+  printf '   %-9s %s\n' mode "local (hub on 127.0.0.1, this machine only)" plugin "crosstalk@crosstalk ${VER:-?}"
+  printf '   %-9s %s\n' next "open a new shell (or run: $RC_LINE)" "" "then run ${B}claudex${Z} in two projects: each joins the local hub, and they can message each other"
+  printf '   %-9s %s\n' later "crossctl connect <hub-url> <code> moves a project to your own hub"
+else
+  printf '   %-9s %s\n' machine "$PEER" plugin "crosstalk@crosstalk ${VER:-?}" project "$PWD"
+  printf '   %-9s %s\n' next "open a new shell (or run: $RC_LINE)" "" "then run ${B}claudex${Z} in $PWD"
+fi
+printf '%s\n' "$LINE"
+}
+
+main "$@"
