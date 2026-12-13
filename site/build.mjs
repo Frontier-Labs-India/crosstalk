@@ -138,7 +138,7 @@ function loadDocs() {
     const name = file.replace(/\.md$/, "");
     return { file, name, body, meta, order: +meta.order, path: name === "index" ? "/docs/" : `/docs/${name}/`, h1: meta.h1 || meta.title, ...convert(body) };
   });
-  return pages.sort((a, b) => a.order - b.order);
+  return pages.sort((a, b) => a.order - b.order || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)); // ties by name: the readdir order differs between machines
 }
 
 const DATE = (d) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
