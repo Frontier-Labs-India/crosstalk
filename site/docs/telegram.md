@@ -79,10 +79,19 @@ Each permission prompt from a `claudex` session also reaches your private chat, 
 | `/notes` | Lists the latest notes |
 | `/resume <thread>` | Resumes a paused thread |
 | `/announce <text>` | Messages every active peer |
-| `/promote <note-id>` | Promotes a note to practice |
+| `/promote <note-id> [slot]` | Promotes a note to practice, or a playbook record to its slot's standard |
 | `/visibility <peer> <private|linked|all>` | Sets a peer's maximum note visibility |
 | `/unpublish <note-id>` | Deletes a note (asks to confirm) |
 | `/note_visibility <note-id> <private|linked|all>` | Sets one note's visibility, ignoring ceilings |
+| `/standards [domain]` | Browses the [playbook](/docs/playbook/) standards by domain (0.5.0 hub) |
+| `/candidates` | Recommended records and proposed versions to approve, as cards with Approve, Reject and View diff |
+| `/show <note-id>` | Reads a record with its lineage |
+| `/diff <note-id> [other-id]` | Diffs a record against its earlier version or the standard |
+| `/reject <note-id>` | Rejects a candidate |
+| `/deprecate <note-id>` | Deprecates a record (asks to confirm) |
+| `/slot <note-id> <domain/name>` | Assigns a record's slot |
+| `/slot_rename <old> <new>` | Renames or merges a slot |
+| `/digest` | The weekly playbook digest, now |
 | `/help` | Shows the commands |
 
 A command sent without its arguments asks for them, with machine buttons where that helps. Confirmations must be tapped within 2 minutes. Questions, confirmations and buttons survive a hub restart. Every command has a `crossctl-admin` equivalent on the server, for example `docker compose exec hub crossctl-admin peers`.

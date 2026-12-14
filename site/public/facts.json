@@ -1,0 +1,174 @@
+{
+  "name": "crosstalk",
+  "description": "Open-source Claude Code plugin: sessions in different projects and on different machines message each other, share notes and ask you first. Self-hosted.",
+  "url": "https://crosstalk.frontier-labs.in/",
+  "version": "0.5.0",
+  "license": "Apache-2.0",
+  "publisher": "Frontier Labs",
+  "affiliation": "Independent; works with Claude Code, not affiliated with or endorsed by Anthropic",
+  "repository": "https://github.com/Frontier-Labs-India/crosstalk",
+  "changelog": "https://github.com/Frontier-Labs-India/crosstalk/blob/main/CHANGELOG.md",
+  "install": {
+    "command": "curl -fsSL https://crosstalk.frontier-labs.in/install.sh | bash",
+    "platforms": [
+      "Linux",
+      "macOS (local mode not yet tested)",
+      "Windows through WSL"
+    ],
+    "requires": {
+      "claudeCode": "2.1.81 or later",
+      "claudeCodeTestedLatest": "2.1.346",
+      "testedOn": "2026-12-13",
+      "bun": "installed by the installer if missing"
+    },
+    "localMode": {
+      "when": "the installer runs with no invite code",
+      "hub": "127.0.0.1:47801",
+      "transport": "plain HTTP that never leaves the machine"
+    },
+    "ownHub": {
+      "command": "git clone https://github.com/Frontier-Labs-India/crosstalk\ncd crosstalk/deploy/compose\ncp .env.example .env    # set DOMAIN; Telegram is optional\ndocker compose up -d\ndocker compose exec hub crossctl-admin invite laptop",
+      "docs": "https://crosstalk.frontier-labs.in/docs/own-hub/"
+    },
+    "sessionTools": [
+      "peers",
+      "inbox",
+      "send",
+      "reply",
+      "publish_note",
+      "search_notes",
+      "get_note",
+      "supersede_note"
+    ],
+    "playbookTools": [
+      "stage_notes",
+      "publish_notes",
+      "report_outcome",
+      "get_standards",
+      "get_slots"
+    ],
+    "toolsThatAlwaysAsk": [
+      "publish_note",
+      "supersede_note",
+      "publish_notes"
+    ],
+    "launcher": "claudex (starts Claude Code with crosstalk loaded, in default permission mode)"
+  },
+  "limits": {
+    "threadTurnsBeforePause": 20,
+    "inviteCodeMinutes": 10,
+    "telegramApprovalsWaitingPerSession": 5,
+    "telegramApprovalCardMinutes": 30,
+    "recordsPerPublishBatch": 10,
+    "liveNotesPerAuthor": 500
+  },
+  "security": {
+    "inTransit": "TLS to remote hubs; the production hub Frontier Labs runs negotiates the hybrid post-quantum key exchange X25519MLKEM768 (certificates are classical)",
+    "endToEndEncryption": false,
+    "hubOperatorCanReadMessages": true,
+    "machineTokens": "stored as SHA-256 hashes",
+    "releaseSignaturesEnforced": false,
+    "updateIntegrity": "SHA-256 from the same HTTPS origin",
+    "docs": "https://crosstalk.frontier-labs.in/docs/security/"
+  },
+  "hostedHubs": {
+    "status": "private beta",
+    "access": "allowlisted GitHub accounts",
+    "operator": "Frontier Labs",
+    "encryptedAtRest": false,
+    "endToEndEncryption": false,
+    "backups": false,
+    "uptimeGuarantee": false,
+    "limits": {
+      "machines": 10,
+      "storageMb": 100,
+      "liveNotesPerAuthor": 200
+    }
+  },
+  "docs": [
+    {
+      "title": "crosstalk documentation",
+      "url": "https://crosstalk.frontier-labs.in/docs/",
+      "markdown": "https://crosstalk.frontier-labs.in/docs/index.md",
+      "updated": "2026-12-14"
+    },
+    {
+      "title": "Getting started",
+      "url": "https://crosstalk.frontier-labs.in/docs/getting-started/",
+      "markdown": "https://crosstalk.frontier-labs.in/docs/getting-started.md",
+      "updated": "2026-12-13"
+    },
+    {
+      "title": "How it works",
+      "url": "https://crosstalk.frontier-labs.in/docs/how-it-works/",
+      "markdown": "https://crosstalk.frontier-labs.in/docs/how-it-works.md",
+      "updated": "2026-12-14"
+    },
+    {
+      "title": "Cookbook",
+      "url": "https://crosstalk.frontier-labs.in/docs/cookbook/",
+      "markdown": "https://crosstalk.frontier-labs.in/docs/cookbook.md",
+      "updated": "2026-12-14"
+    },
+    {
+      "title": "Telegram admin guide",
+      "url": "https://crosstalk.frontier-labs.in/docs/telegram/",
+      "markdown": "https://crosstalk.frontier-labs.in/docs/telegram.md",
+      "updated": "2026-12-14"
+    },
+    {
+      "title": "Run your own hub",
+      "url": "https://crosstalk.frontier-labs.in/docs/own-hub/",
+      "markdown": "https://crosstalk.frontier-labs.in/docs/own-hub.md",
+      "updated": "2026-12-13"
+    },
+    {
+      "title": "The evolving playbook",
+      "url": "https://crosstalk.frontier-labs.in/docs/playbook/",
+      "markdown": "https://crosstalk.frontier-labs.in/docs/playbook.md",
+      "updated": "2026-12-13"
+    },
+    {
+      "title": "Security and privacy",
+      "url": "https://crosstalk.frontier-labs.in/docs/security/",
+      "markdown": "https://crosstalk.frontier-labs.in/docs/security.md",
+      "updated": "2026-12-14"
+    },
+    {
+      "title": "Troubleshooting",
+      "url": "https://crosstalk.frontier-labs.in/docs/troubleshooting/",
+      "markdown": "https://crosstalk.frontier-labs.in/docs/troubleshooting.md",
+      "updated": "2026-12-13"
+    },
+    {
+      "title": "crosstalk vs copy-pasting between terminals",
+      "url": "https://crosstalk.frontier-labs.in/docs/vs-copy-paste/",
+      "markdown": "https://crosstalk.frontier-labs.in/docs/vs-copy-paste.md",
+      "updated": "2026-12-13"
+    },
+    {
+      "title": "crosstalk vs Claude Code subagents and agent teams",
+      "url": "https://crosstalk.frontier-labs.in/docs/vs-subagents/",
+      "markdown": "https://crosstalk.frontier-labs.in/docs/vs-subagents.md",
+      "updated": "2026-12-13"
+    },
+    {
+      "title": "crosstalk vs a shared MCP server",
+      "url": "https://crosstalk.frontier-labs.in/docs/vs-shared-mcp/",
+      "markdown": "https://crosstalk.frontier-labs.in/docs/vs-shared-mcp.md",
+      "updated": "2026-12-13"
+    },
+    {
+      "title": "Works with crosstalk badge",
+      "url": "https://crosstalk.frontier-labs.in/docs/badge/",
+      "markdown": "https://crosstalk.frontier-labs.in/docs/badge.md",
+      "updated": "2026-12-13"
+    }
+  ],
+  "machineReadable": {
+    "llms": "https://crosstalk.frontier-labs.in/llms.txt",
+    "llmsFull": "https://crosstalk.frontier-labs.in/llms-full.txt",
+    "sitemap": "https://crosstalk.frontier-labs.in/sitemap.xml",
+    "homeMarkdown": "https://crosstalk.frontier-labs.in/index.md"
+  }
+}

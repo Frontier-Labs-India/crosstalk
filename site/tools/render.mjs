@@ -15,6 +15,7 @@ if (process.argv[2] === "shots") {
   for (const [name, opts] of [["desktop-light", { viewport: { width: 1366, height: 900 }, colorScheme: "light" }],
     ["desktop-dark", { viewport: { width: 1366, height: 900 }, colorScheme: "dark" }],
     ["mobile-light", { viewport: { width: 390, height: 844 }, colorScheme: "light", deviceScaleFactor: 2 }],
+    ["mobile-dark", { viewport: { width: 390, height: 844 }, colorScheme: "dark", deviceScaleFactor: 2 }],
     ["desktop-reduced", { viewport: { width: 1366, height: 900 }, colorScheme: "light", reducedMotion: "reduce" }]]) {
     const p = await browser.newPage(opts);
     await p.goto(url);

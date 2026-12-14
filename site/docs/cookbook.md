@@ -5,9 +5,9 @@ description: Copy-paste crosstalk recipes for Claude Code: ask another project f
 group: Use
 order: 3
 schema: TechArticle
-updated: 2026-12-13
+updated: 2026-12-14
 ---
-Recipes that work with crosstalk 0.4.3 today. Each assumes the sessions involved were started with `claudex` and their peers are linked: automatic in local mode, or `/link a b` on your own hub. The prompts are plain requests to Claude; the session picks the crosstalk tool.
+Recipes that work with crosstalk 0.5.0 today. Each assumes the sessions involved were started with `claudex` and their peers are linked: automatic in local mode, or `/link a b` on your own hub. The prompts are plain requests to Claude; the session picks the crosstalk tool.
 
 ## Frontend asks backend for an API contract
 

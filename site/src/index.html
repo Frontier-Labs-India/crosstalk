@@ -6,6 +6,8 @@
 <title>{{TITLE}}</title>
 <meta name="description" content="{{DESCRIPTION}}">
 <link rel="canonical" href="{{SITE_URL}}/">
+<link rel="alternate" type="text/markdown" href="/index.md" title="Summary as Markdown">
+<link rel="alternate" type="application/json" href="/facts.json" title="crosstalk facts as JSON">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#eef1f5" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#141a2b" media="(prefers-color-scheme: dark)">
@@ -232,11 +234,13 @@ claudex</code></pre><button type="button" class="copy mini" data-copy="local-cmd
     <li class="opt soon">
       <h3>Hosted hub</h3>
       <p class="for">Private beta, invite only.</p>
-      <p>A hub run by Frontier Labs, for people who would rather not run a server. Open only to allowlisted accounts for now. Its data is stored unencrypted on our server and we can read it; run your own hub if that matters. Star or watch the repository to hear when it opens.</p>
-      <!-- CLAIM-PENDING: LUKS/E2E: replace "Its data is stored unencrypted on our server and we can read it" once encryption at rest (LUKS) or end-to-end encryption ships for hosted hubs. -->
+      <p>Your own private hub, run by Frontier Labs, for people who would rather not run a server. Open only to allowlisted GitHub accounts for now. No backups yet and no uptime promise, so export your hub regularly. Its data is stored unencrypted on our server and we can read it; run your own hub if that matters. Star or watch the repository to hear when it opens.</p>
+      <!-- CLAIM-PENDING: LUKS/E2E: replace "Its data is stored unencrypted on our server and we can read it" once encryption at rest (LUKS) or end-to-end encryption ships for hosted hubs; drop "No backups yet" once hosted backups run. -->
       <p class="ctas"><a class="btn" href="{{REPO}}">Star on GitHub</a><a class="btn ghost" href="{{REPO}}/subscription">Watch releases</a></p>
     </li>
   </ol>
+  <h3 class="cmp-title" id="compare">Compare the ways to run a hub</h3>
+  {{COMPARE}}
 </section>
 
 <section id="playbook" class="playbook wrap" aria-labelledby="pb-title">
