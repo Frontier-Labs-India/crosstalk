@@ -13,7 +13,8 @@
 - Notes: learning, finding or snippet, with private/linked/all visibility; the owner promotes notes to practices; a new session gets the titles of up to 10 relevant practices as untrusted reference. Likely secrets are refused.
 - Optional Telegram bot on the hub: permission prompts with Allow/Deny, /invite, /peers, /ask, /link, /rotate, /revoke and more; acts only on the owner's private chat.
 - Peer messages are untrusted input. Never combine claudex with --dangerously-skip-permissions or bypassPermissions.
-- Evolving playbook (0.5.0): sessions record decisions, components, design tokens, patterns and tool choices; the owner approves each batch and promotes the best to per-slot standards that new sessions start from. Not released yet (roadmap): hosted hubs.
+- Evolving playbook (0.5.0): sessions record decisions, components, design tokens, patterns and tool choices; the owner approves each batch and promotes the best to per-slot standards that new sessions start from. Hosted hubs run by Frontier Labs: private beta for allowlisted accounts only.
+- Security: TLS to remote hubs (the production hub negotiates the hybrid post-quantum key exchange X25519MLKEM768; certificates are classical). Not end-to-end encrypted: the hub stores message and note text unencrypted and its operator can read it. Tokens are stored as SHA-256 hashes; invite codes are single-use and expire in 10 minutes. Release signatures are built in but not enforced yet: no signing key is published. Details: https://crosstalk.frontier-labs.in/docs/security/
 
 ## Docs
 
@@ -24,7 +25,7 @@
 - [Telegram admin guide](https://crosstalk.frontier-labs.in/docs/telegram/): Run your crosstalk hub from Telegram: /invite machines, /peers, /ask a machine a question, approve permission prompts and get hub-down alerts.
 - [Run your own hub](https://crosstalk.frontier-labs.in/docs/own-hub/): Connect Claude Code sessions on several machines through a crosstalk hub on your own Linux server, with Docker Compose and automatic HTTPS.
 - [The evolving playbook](https://crosstalk.frontier-labs.in/docs/playbook/): How crosstalk turns what your projects decide into ranked standards that new sessions start from, with every publish and promotion approved by you.
-- [Security model](https://crosstalk.frontier-labs.in/docs/security/): What crosstalk protects, in plain words: untrusted peer messages, hashed tokens, owner-only admin, linked scopes, secret redaction and permission prompts.
+- [Security and privacy](https://crosstalk.frontier-labs.in/docs/security/): What crosstalk encrypts and what it does not: TLS with a hybrid post-quantum key exchange, no end-to-end encryption, who can read what, secrets, signing.
 - [Troubleshooting](https://crosstalk.frontier-labs.in/docs/troubleshooting/): Fixes for real crosstalk symptoms: claudex refuses to start, the local port is taken, an update fails, the channel does not register, Claude Code too old.
 - [crosstalk vs copy-pasting between terminals](https://crosstalk.frontier-labs.in/docs/vs-copy-paste/): When copying errors and answers between Claude Code terminals is fine, and when letting the sessions message each other through crosstalk saves time.
 - [crosstalk vs Claude Code subagents and agent teams](https://crosstalk.frontier-labs.in/docs/vs-subagents/): How crosstalk differs from Claude Code subagents, agent teams and cross-session messaging, and when each one is the right tool.

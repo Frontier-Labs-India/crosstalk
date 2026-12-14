@@ -38,6 +38,9 @@ umask 077
 stage="$(mktemp -d "$dir/.restore-XXXXXX")"  # 0700, ours
 trap 'rm -rf -- "$stage"' EXIT
 tmp="$stage/hub.db"
+. "$(dirname -- "${BASH_SOURCE[0]}")/age-recipients.sh"
+info=$(age_check_decrypt "$(command -v age)" "$src" "$id") || die "post-quantum backup or identity: install age >= $AGE_PQ_MIN (docs/BACKUP.md)"
+echo "restore: $src $info"
 age -d -i "$id" -- "$src" | gunzip > "$tmp" || die "decrypting $src failed (wrong identity file, or a damaged file)"
 res="$(sqlite3 "$tmp" 'PRAGMA integrity_check;' 2>&1)" || true
 [ "$res" = ok ] || die "integrity check failed, nothing restored: ${res:0:300}"

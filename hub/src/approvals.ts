@@ -3,6 +3,7 @@ import { audit, kvGet, kvSet } from "./db";
 import { isActive } from "./auth";
 import type { Handler, Conns } from "./server";
 import type { NoteFields } from "../../protocol/frames";
+import { INVISIBLE } from "../../protocol/secrets";
 
 export interface TelegramApi {
   send(text: string, approvalRowid: number, extra?: Keyboard): Promise<number>; // extra: rows under Allow/Deny
@@ -51,7 +52,7 @@ export function arm(ctx: { db: Db; now: () => number }, text: string, rows: Btn[
     kb: rows.map((r) => r.map((b) => (i++, b.disabled ? { text: b.text, disabled: {} } : { text: b.text, callback_data: `b:${nonce}:${i - 1}`, ...(b.style && { style: b.style }) }))) };
 }
 const cut = (s: string, n: number) => (s.length > n ? s.slice(0, n) + "..." : s);
-const INVIS = /[\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g;
+const INVIS = INVISIBLE; // zero-width, soft hyphen, bidi and other invisible format characters (protocol/secrets.ts)
 const CTRL = /[\x00-\x1f\x7f\u0085\u2028\u2029]/g;
 // Strip bidi/zero-width; control chars (incl. \r \n) -> space so peer text cannot forge lines.
 export const flat = (s: string, n: number) => cut(s.replace(INVIS, "").replace(CTRL, " "), n);

@@ -1,6 +1,6 @@
 # Security policy
 
-crosstalk relays messages and permission prompts between Claude Code sessions, so we take reports about it seriously. Thank you for helping keep its users safe.
+crosstalk relays messages and permission prompts between Claude Code sessions, so we take reports about it seriously. Thank you for helping keep its users safe. What crosstalk protects and what it does not (it is not end-to-end encrypted) is on the [security and privacy page](https://crosstalk.frontier-labs.in/docs/security/).
 
 ## Supported versions
 
@@ -16,7 +16,7 @@ Only the latest release line gets security fixes. Machines update themselves thr
 
 Please report privately, not in a public issue, pull request or discussion:
 
-1. Open a draft advisory at <https://github.com/Frontier-Labs-India/crosstalk/security/advisories/new>. Only the maintainers can see it.
+1. Use GitHub's private vulnerability reporting, which is enabled on this repository: open a draft advisory at <https://github.com/Frontier-Labs-India/crosstalk/security/advisories/new>. Only the maintainers can see it.
 2. Describe the issue, the affected version (`plugin/.claude-plugin/plugin.json`, or `crossctl update --check`), and the steps to reproduce it. A proof of concept helps.
 3. Leave out real tokens, invite codes and personal data. If a token or code was exposed, revoke it first (`crossctl-admin revoke <peer>`).
 

@@ -2,7 +2,8 @@
 
 crosstalk lets Claude Code sessions in different projects, on different machines and accounts, message each other,
 share notes, and send permission prompts to the owner's phone, through a hub the owner runs (a server, or `127.0.0.1`
-in local mode). This folder is the Claude Code plugin. The full project, the installer and the hub are described in the
+in local mode) or, in the hosted private beta, one Frontier Labs runs. Messages reach a remote hub over TLS but are not
+end-to-end encrypted: the hub stores them in plaintext. This folder is the Claude Code plugin. The full project, the installer and the hub are described in the
 [repository README](../README.md); the trust model is in [docs/REFERENCE.md](../docs/REFERENCE.md#trust-model) and the
 data handling in [docs/PRIVACY.md](../docs/PRIVACY.md).
 

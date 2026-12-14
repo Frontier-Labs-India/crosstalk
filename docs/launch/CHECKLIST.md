@@ -43,7 +43,8 @@ Steps:
 
 1. **Owner:** get crosstalk listed on Glama (needed for `punkpeye/awesome-mcp-servers`), then add its badge or link to the README.
 2. **Owner:** open the low-friction awesome-list PRs from the awesome-list kit (kept in the dev repository's internal docs, not in the public export): TensorBlock first, then ai-for-developers (optional), then punkpeye once the Glama backlink exists. One list per PR, from your own GitHub account.
-3. **Owner:** upload the demo to YouTube (`video-script.md` has the title, description and chapters). The dev.to and Product Hunt pages can then embed it.
+3. **Owner (optional): record the real Telegram demo** with the kit in `docs/assets/demo-telegram/`. Make a throwaway bot in @BotFather and put its token and your numeric id in `~/.crosstalk-demo/bot.env` (mode 0600). Rehearse with `run.sh --rehearse`, then film your phone while `run.sh` runs and follow the cues on the terminal (`TAP ALLOW NOW`). Clean up with `cleanup.sh`, process the clip with `post.sh`, and check it with `post.sh --check`. The kit's `README.md` has every step, and `site-snippet.md` has the README and landing page wiring with the honest caption. Until then, keep the site's phone picture labelled as an illustration.
+4. **Owner:** upload the demo to YouTube (`video-script.md` has the title, description and chapters). The dev.to and Product Hunt pages can then embed it.
 
 ## 3. Posting (all Owner)
 

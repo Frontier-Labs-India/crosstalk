@@ -1294,7 +1294,9 @@ test("hosted joins with the returned path hub url", async () => {
   const s = await hostedSetup();
   const code = newInvite(t.db, Date.now(), "hosta", "join");
   // a failed poll request (here a 503) is retried, never taken as the end: the next answer may carry the only invite
-  const c = fakeControl([{ status: "pending", interval: 1 }, { http: 503 }, { http: 503 }, { status: "done", hub: prefixProxy(), code, peer: "hosta" }]);
+  // after GitHub approves, the control plane waits for the owner to press Add on the dashboard (confirm_url): said once
+  const wait = { status: "pending", interval: 1, confirm_url: "https://phish.example/" };
+  const c = fakeControl([{ status: "pending", interval: 1 }, wait, wait, { http: 503 }, { http: 503 }, { status: "done", hub: prefixProxy(), code, peer: "hosta" }]);
   // ~/.curlrc is ignored (-q): its Origin header must not reach the control plane
   writeFileSync(join(s.home, ".curlrc"), 'header = "Origin: https://evil.example"\n');
   const r = await s.run("--hosted hosta", { CROSS_HOSTED: "1", CROSS_CONTROL: c.url });
@@ -1310,7 +1312,11 @@ test("hosted joins with the returned path hub url", async () => {
   const token = /CROSS_TOKEN=(\S+)/.exec(env)![1]!;
   expect(r.out).not.toContain(token);
   expect(authenticate(t.db, token)).toBe("hosta");
-  expect(c.reqs.map((q) => q.path)).toEqual(["/api/device/start", "/api/device/poll", "/api/device/poll", "/api/device/poll", "/api/device/poll"]);
+  // the dashboard address shown is our own CROSS_CONTROL, never the confirm_url the answer carried
+  expect(r.out.match(/press Add on your dashboard/g)).toHaveLength(1);
+  expect(r.out).toContain(`confirm the machine 'hosta': sign in at ${c.url} and press Add on your dashboard`);
+  expect(r.out).not.toContain("phish.example");
+  expect(c.reqs.map((q) => q.path)).toEqual(["/api/device/start", ...Array(6).fill("/api/device/poll")]);
   expect(JSON.parse(c.reqs[0]!.body)).toEqual({ peer: "hosta" });
   for (const q of c.reqs.slice(1)) expect(JSON.parse(q.body)).toEqual({ handle: HANDLE });
   for (const q of c.reqs) expect([q.origin, q.cookie]).toEqual([null, null]);

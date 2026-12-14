@@ -5,9 +5,11 @@ description: Run your crosstalk hub from Telegram: /invite machines, /peers, /as
 group: Use
 order: 4
 schema: TechArticle
-updated: 2026-12-13
+updated: 2026-12-14
 ---
 A Telegram bot on your own hub brings the permission prompts of your crosstalk sessions to your phone and runs the hub's admin commands. It is optional: without it, prompts stay in each terminal and you administer the hub with `crossctl-admin` on the server. Local mode has no bot.
+
+Telegram is a third party, and chats with a bot are not end-to-end encrypted: Telegram can read the prompts (with likely secrets redacted), questions and replies the bot relays. See [Security and privacy](/docs/security/#who-can-read-what).
 
 ## Connect a bot
 

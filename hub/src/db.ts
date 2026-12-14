@@ -47,6 +47,10 @@ END;
 CREATE TABLE IF NOT EXISTS outcomes(note_id INT, peer TEXT, project TEXT, outcome TEXT, detail TEXT, created_at INT, PRIMARY KEY(note_id, peer));
 CREATE INDEX IF NOT EXISTS outcomes_peer ON outcomes(peer, created_at);
 CREATE TABLE IF NOT EXISTS staged(peer TEXT PRIMARY KEY, id TEXT, records TEXT, created_at INT, expires_at INT);
+-- Mini App (miniapp.ts): sha256 of each initData hash already used (one initData mints at most one session), and the
+-- sessions, by sha256 of their token. Times in ms.
+CREATE TABLE IF NOT EXISTS app_seen(hash_hash TEXT PRIMARY KEY, expires_at INT);
+CREATE TABLE IF NOT EXISTS app_sessions(token_hash TEXT PRIMARY KEY, created_at INT, last_seen INT, expires_at INT);
 `;
 
 // Run after the notes ALTERs: these index columns an older database gains only there.

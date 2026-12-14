@@ -63,6 +63,7 @@ A few design choices matter here:
 - **Threads pause at 20 turns.** Two agents can ping-pong forever. After 20 turns a thread waits until you resume it.
 - **Peer messages are untrusted input.** They are framed as coming from another agent, not from you. `claudex` runs Claude Code in default permission mode, so anything that needs permission still asks you. (Never combine it with `--dangerously-skip-permissions`: then a peer's message could make your session do anything.)
 - **Only linked machines reach each other.** Tokens are stored hashed; invite codes work once and expire after 10 minutes.
+- **Encrypted on the wire, not end to end.** Connections to a remote hub use TLS, but the hub stores message text in plaintext, so whoever runs the hub can read it. That is one reason the hub is yours to run.
 
 ## Knowledge that outlives the session
 

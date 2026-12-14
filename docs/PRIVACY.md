@@ -1,8 +1,22 @@
 # Privacy
 
-crosstalk is software you run yourself. There is no crosstalk service in the middle: your machines talk to a hub you
-run (on a server, or on `127.0.0.1` in local mode), and that hub keeps its data in one SQLite file on that machine.
-Frontier Labs never receives your messages, notes, approvals, tokens or audit log.
+crosstalk is software you run yourself. On a hub you run there is no crosstalk service in the middle: your machines
+talk to that hub (on a server, or on `127.0.0.1` in local mode), and it keeps its data in one SQLite file on that
+machine. Frontier Labs never receives the messages, notes, approvals, tokens or audit log of a hub you run.
+
+**Hosted hubs** (run by Frontier Labs, a private beta for allowlisted accounts since 2026-12-14) are the exception:
+there Frontier Labs runs the hub, stores its database unencrypted on its server and can read it. No backups of hosted
+hubs are made today, so export regularly (one export per 24 hours); when backups are enabled they will be encrypted
+with age to a Frontier Labs key and kept on that server for 14 days. The hosted service has its own terms, privacy
+policy, acceptable use policy and abuse page (version 1.0, effective 2026-12-14) on its sign-up site.
+
+**Encryption.** Data is encrypted in transit between your machines and a remote hub (TLS: `crossctl join` refuses a
+non-`https://` hub address, except on `127.0.0.1`). It is **not end-to-end encrypted**: the hub stores the text of
+messages, notes and approvals in plaintext, and whoever has root on the hub's machine can read them. The
+[security and privacy page](https://crosstalk.frontier-labs.in/docs/security/) has the details.
+
+<!-- CLAIM-PENDING: LUKS: "Hosted hub databases are encrypted at rest on the server's disk (LUKS)." Add to the hosted-hubs paragraph once deployed. -->
+<!-- CLAIM-PENDING: E2E: "Messages and notes are end-to-end encrypted; the hub stores only ciphertext." Replace the "not end-to-end encrypted" sentence once E2E ships. -->
 
 This page describes the code as of plugin 0.5.0. Every statement points at the code that makes it true, so you can
 check it.
@@ -30,7 +44,7 @@ All of it lives in one SQLite database (`hub/src/db.ts`):
 | Setup | Database | Backups |
 |---|---|---|
 | Docker Compose (`deploy/compose`) | `/data/hub.db` in the `hub-data` Docker volume | none built in; back up the volume yourself |
-| Bare server (`deploy/install-hub.sh`) | `/var/lib/claude-cross/hub.db` | daily at 03:30 to `/var/backups/claude-cross/hub-<date>.db`, kept 14 days (`deploy/backup.sh`) |
+| Bare server (`deploy/install-hub.sh`) | `/var/lib/claude-cross/hub.db` | daily at 03:30 to `/var/backups/claude-cross/hub-<date>.db` (plaintext, mode 0600), kept 14 days; with `age` and your public key set up, also an age-encrypted copy sent to your Telegram chat (`deploy/backup.sh`, `docs/BACKUP.md`) |
 | Local mode (`crossctl local`) | `~/.local/share/claude-cross/local/hub.db` (directory mode 0700) | none |
 
 On each machine with the plugin:
@@ -79,7 +93,7 @@ crosstalk's own code makes these connections at run time, and no others (downloa
 | **The update origin** | about once a day (24-30 h after a successful check, hourly retries after a failure), from `claudex` or a session start; and on `crossctl update` | A plain `GET` of `version.json`, and the bundle when there is a newer version. No token, machine name or other identifier is sent (`plugin/src/update.ts`). The origin is the one recorded at install time: **your own hub** if you installed from it, or `https://crosstalk.frontier-labs.in` if you used the public installer (a GitHub release origin is also supported). Without the installer there is no update check. |
 | **Telegram** (`api.telegram.org`) | only if you set `TG_BOT_TOKEN` and `TG_OWNER_ID` on your hub | See below. |
 
-The only data Frontier Labs can receive is that update check, and only when the update origin is
+For a hub you run, the only data Frontier Labs can receive is that update check, and only when the update origin is
 `crosstalk.frontier-labs.in`: like any web server, the host sees the request's IP address and user agent. The
 installer and the plugin bundle are downloaded from the same origin when you install or update.
 
@@ -107,12 +121,18 @@ audits by numeric id) everyone else (`hub/src/telegram.ts`). Through your bot, T
 - a notice when a machine joins or its token is rotated;
 - the answers to commands you send: machine lists and online state, the latest note titles and authors, invite lines
   (an invite line contains a single-use code that expires in 10 minutes);
-- hub-down and hub-back alerts, on a hub set up with the bare-server script (`deploy/health-check.sh`).
+- hub-down and hub-back alerts, on a hub set up with the bare-server script (`deploy/health-check.sh`);
+- on a bare-server hub with `age` and your public key set up, the nightly backup as an age-encrypted file (Telegram
+  cannot decrypt it without your private key; `deploy/backup-upload.sh`).
+
+Chats with a Telegram bot are not end-to-end encrypted: Telegram can read the prompts, questions and replies above.
 
 What Telegram does with that is governed by Telegram's own terms. Without Telegram, permission prompts stay in the
 terminal and none of this leaves the hub.
 
 ## Contact
 
-Questions, reports and data requests: open an issue at <https://github.com/Frontier-Labs-India/crosstalk/issues>.
-Since the data is on a hub you run, Frontier Labs holds none of it and cannot delete it for you.
+Questions and reports about the software: open an issue at <https://github.com/Frontier-Labs-India/crosstalk/issues>.
+Data requests and complaints about a hosted hub: write to privacy@frontier-labs.in (never in a public issue).
+For a hub you run, the data is on your hub: Frontier Labs holds none of it and cannot delete it for you. A hosted
+hub can be exported or deleted from its dashboard.

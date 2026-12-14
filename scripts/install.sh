@@ -318,7 +318,7 @@ if (process.env.MODE === "start") {
   out(j.handle, j.user_code, j.verification_uri, int(j.interval, 1, 60, 5), int(j.expires_in, 1, 900, 900));
 }
 const hub = str(j.hub, new RegExp(`^https://[A-Za-z0-9.-]+${SEG}$`)) || (dev && str(j.hub, new RegExp(`^http://(127\\.0\\.0\\.1|localhost)(:[0-9]+)?${SEG}$`)));
-if (j.status === "pending") out("pending", int(j.interval, 1, 60, 5));
+if (j.status === "pending") out("pending", int(j.interval, 1, 60, 5), j.confirm_url ? "confirm" : "-");
 if (j.status === "done") { if (!hub || !str(j.code, /^[A-Za-z0-9_-]{6,64}$/)) bad(); out("done", j.hub, j.code); }
 if (j.status === "refused") out("refused", str(j.reason, /^[a-z_]{1,40}$/) ? j.reason : "unknown");
 if (j.status === "expired") out("expired");
@@ -352,7 +352,7 @@ hosted_signin() {
   [ "$rc" = 0 ] || die "could not start the sign-in with $CONTROL${a:+ ($a)}"
   set -f; set -- $a; set +f # five checked values, none with spaces or wildcards
   local handle="$1" interval="$4" deadline=$(( $(date +%s) + $5 ))
-  local mins=$(( ($5 + 59) / 60 )) unit=minutes last=""
+  local mins=$(( ($5 + 59) / 60 )) unit=minutes last="" asked=""
   [ "$mins" != 1 ] || unit=minute
   say "To create your hub, open $3 and enter the code $2 (sign in with GitHub; waiting up to $mins $unit)"
   while :; do
@@ -368,7 +368,9 @@ hosted_signin() {
     [ "$rc" = 0 ] || die "the sign-in failed (see above); run this line again"
     set -f; set -- $a; set +f
     case "$1" in
-      pending) interval="$2" ;;
+      pending) interval="$2"
+        # approved on GitHub: the owner must now press Add on the dashboard (our own CROSS_CONTROL, never a URL from the answer)
+        [ "$3" != confirm ] || [ -n "$asked" ] || { say "Approved on GitHub. Now confirm the machine '$PEER': sign in at $CONTROL and press Add on your dashboard"; asked=1; } ;;
       done) HUB="$2" CODE="$3"; ok "signed in; your hub is ready"; return 0 ;;
       refused) [ "$2" = use_dashboard ] && die "this GitHub account already has a hub: add this machine from the dashboard at $CONTROL"
         die "the control plane refused: $2" ;;

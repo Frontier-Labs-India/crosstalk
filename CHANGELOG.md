@@ -9,6 +9,7 @@ All notable changes to crosstalk are listed here. The format follows [Keep a Cha
 - Telegram: after a tap that settles something (Allow/Deny, Confirm/Cancel, Done, an expired button), the keyboard becomes one disabled button naming the outcome (Bot API 10.3), and a candidate card's Approve and Reject turn disabled once either is carried out (a refused one leaves the card usable); refused by Telegram, the keyboard is removed as before.
 - Telegram: an `/ask` to an online machine shows Telegram's "Thinking…" placeholder (`sendMessageDraft`) until the reply arrives or 30 seconds pass.
 - Telegram: the menu's invite button reads **➕ Invite a machine or teammate** and also appears under `/peers`, running the usual invite flow.
+- A kit for a real Telegram demo recording (`docs/assets/demo-telegram/`). `run.sh` starts a scratch hub on 127.0.0.1 with a throwaway bot read once from a 0600 file (a bot already named "crosstalk", likely a real hub's, is refused unless `--reuse-bot`), enrols `web` and `api` through the hub's invite and join path, starts two real `claudex` sessions in tmux, and directs the take with on-terminal cues. A request nobody taps is denied after a timeout. `run.sh --rehearse` starts nothing. `cleanup.sh` acts only on what the run created. `post.sh` uses ffmpeg to trim, crop, blur (iPhone and Android presets) or fill, add captions and strip metadata, and writes MP4, WebM, GIF and a poster. Its leak check fails on any tag outside a short allowlist and on any stream but one video stream. `test.sh` covers the guards with the hub's fake Telegram mode. The recording itself has not been made yet.
 - The real demo recording in the README (poster linking to the MP4, GIF on request) and under the landing page hero (click-to-play WebM/MP4 with a WebP poster, no layout shift).
 - "Works with crosstalk" badges: static SVGs for light and dark backgrounds (`docs/assets/badges`, served at `/badges/`), a docs page and a README section.
 - A 1200x630 share card per docs page (its `og:image` and `twitter:image`) and per cookbook recipe, rendered by `scripts/render-share.mjs`.
@@ -21,6 +22,7 @@ All notable changes to crosstalk are listed here. The format follows [Keep a Cha
 
 ### Changed
 
+- Docs: a security and privacy section in the README and a rewritten `/docs/security/` page say what is encrypted (TLS to remote hubs; the production hub negotiates the hybrid post-quantum key exchange `X25519MLKEM768`) and what is not (no end-to-end encryption: the hub operator can read messages and notes), the hosted hubs' private-beta status and storage, backups, and that release signatures are not enforced yet because no signing key is pinned. The README and the install step no longer say releases are signed.
 - Telegram `/help` groups the commands by topic and ends with tips that match how the bot behaves; the internal `/staged` is no longer in the bot's command menu.
 - Telegram approval cards start with a 🔐 heading; Cancel and the record buttons are blue.
 - `bun site/build.mjs --check` counts video posters, fails on missing local assets or share cards, and leaves `preload="none"` video sources out of the page weight.

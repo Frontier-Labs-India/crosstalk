@@ -1,0 +1,18 @@
+1
+00:00:00,500 --> 00:00:05,000
+The crosstalk bot on the owner's phone
+
+2
+00:00:06,000 --> 00:00:14,000
+Session web asks session api a question;
+/peers shows both machines online
+
+3
+00:00:15,000 --> 00:00:30,000
+api wants to run a risky command:
+the permission prompt arrives as a card. Allow.
+
+4
+00:00:31,000 --> 00:00:42,000
+/invite: a one-time installer line
+with a Copy button

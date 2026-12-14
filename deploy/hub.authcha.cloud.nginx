@@ -102,5 +102,8 @@ server {
         }
     }
 
+    # optional extra locations; a glob, so it matches nothing (and changes nothing) unless such a file is installed
+    include /etc/nginx/crosstalk-tenant-locations*.conf;
+
     location / { return 404; }
 }

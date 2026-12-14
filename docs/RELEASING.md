@@ -3,6 +3,13 @@
 This is the owner's runbook for signed releases. Each release carries a signature made offline with the release key,
 and neither CI nor a download server ever holds that key.
 
+> [!IMPORTANT]
+> **Status (2026-12-14): not enforced yet.** The verifier ships with the plugin, but no release key has been generated:
+> `plugin/release-keys.json` pins no key, so every build checks the SHA-256 alone (see "A build that pins no key"
+> below). Everything in this runbook describes how signing works once the first key is pinned.
+
+<!-- CLAIM-PENDING: signing: remove the status note above once plugin/release-keys.json pins the first key and a signed release is published. -->
+
 ## What the signatures protect, and what they do not
 
 - **Updates of an install that pins a key are protected.** `crossctl update`, claudex's auto-update and

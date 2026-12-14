@@ -14,7 +14,7 @@ What it does:
 - **Shared notes across projects.** When a session solves something non-obvious it offers to publish a short note (it always asks first). Other projects search those notes before re-solving the same thing; notes I promote show up automatically when a session starts.
 - **Approvals on Telegram (optional).** Permission prompts from those sessions come to my phone with Allow / Deny buttons. I can also `/ask` a machine a question from the chat and get its reply.
 
-Start in local mode: the one-line installer with no invite code runs a hub on 127.0.0.1, and sessions in your projects on that machine can talk, no server, domain or Telegram. For several machines you run the hub yourself (Docker Compose with automatic HTTPS, about five minutes). A hosted hub may come later.
+Start in local mode: the one-line installer with no invite code runs a hub on 127.0.0.1, and sessions in your projects on that machine can talk, no server, domain or Telegram. For several machines you run the hub yourself (Docker Compose with automatic HTTPS, about five minutes). Hosted hubs run by us are in a private beta for allowlisted accounts (stored unencrypted on our server, so we can read them; not end-to-end encrypted).
 
 New in 0.5.0: an "evolving playbook". Projects record decisions, design systems, components and tool choices; sessions report what worked; the best version rises, you approve it as a standard from your phone, and new projects start from it.
 

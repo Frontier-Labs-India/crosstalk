@@ -25,6 +25,11 @@ if ! command -v age >/dev/null; then echo "backup: age is not installed; no encr
 if [ ! -e "$PUB" ]; then echo "backup: no recipient key at $PUB; no encrypted copy, nothing will be sent"; exit 0; fi
 # Present but unusable: plain copy kept; the uploader then sees no fresh file and tells the owner.
 if [ ! -r "$PUB" ] || [ ! -s "$PUB" ]; then echo "backup: recipient key $PUB is empty or unreadable (it must be mode 0644); no encrypted copy"; exit 0; fi
+# Any recipient age accepts (X25519 today, a post-quantum age1pq1... later); refuse mixed kinds, or post-quantum with
+# an age too old for it, before writing anything, and never call it post-quantum unless it is (docs/BACKUP.md).
+. "$(dirname -- "${BASH_SOURCE[0]}")/age-recipients.sh"
+if ! kind=$(age_describe "$(command -v age)" "$PUB"); then echo "backup: $kind; no encrypted copy"; exit 0; fi
+echo "backup: encryption: $kind"
 ENC="$OUT.gz.age"
 rm -f "$ENC.tmp"
 gzip -c "$OUT" | age -R "$PUB" -o "$ENC.tmp"

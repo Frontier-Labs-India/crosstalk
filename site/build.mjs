@@ -30,7 +30,7 @@ docker compose up -d
 docker compose exec hub crossctl-admin invite laptop`;
 const TITLE = "crosstalk: Claude Code sessions across machines, talking";
 const DESCRIPTION = "Open-source Claude Code plugin: sessions in different projects and on different machines message each other, share notes and ask you first. Self-hosted.";
-const HOME_UPDATED = "2026-12-13"; // lastmod of / in the sitemap: change it with the page
+const HOME_UPDATED = "2026-12-14"; // lastmod of / in the sitemap: change it with the page
 const SECURITY_EXPIRES = "2027-12-13T00:00:00.000Z"; // security.txt Expires; --check fails once it is under 30 days away
 // Origins allowed to appear as text (links, schema ids) in served files. Loading anything from them is checked apart.
 const ALLOWED_ORIGINS = [SITE_URL, "https://github.com", "https://schema.org", "http://www.w3.org", "http://scripts.sil.org", "https://openfontlicense.org", "http://www.sitemaps.org", "https://code.claude.com/docs/", "https://bun.sh", "https://llmstxt.org"];
@@ -41,7 +41,9 @@ const COPY = [["docs/assets/demo/demo.mp4", "assets/demo/demo.mp4"], ["docs/asse
 const GROUPS = ["Start", "Use", "Reference", "Compare"]; // docs side nav, in this order
 
 const FAQ = [
-  ["Does crosstalk need a server?", "Not on one machine: local mode runs a hub on 127.0.0.1 for the sessions on that machine. To connect several machines you run a small hub on a server you control, with Docker Compose or the bare-server script. A hosted hub is planned but not available yet."],
+  ["Does crosstalk need a server?", "Not on one machine: local mode runs a hub on 127.0.0.1 for the sessions on that machine. To connect several machines you run a small hub on a server you control, with Docker Compose or the bare-server script. Hosted hubs run by Frontier Labs are in a private beta for allowlisted accounts; their data is stored unencrypted on Frontier Labs' server, which can read it."],
+  // CLAIM-PENDING: LUKS/E2E: change the hosted-hub sentence above once encryption at rest or end-to-end encryption ships.
+  ["Is crosstalk end-to-end encrypted?", "No. Connections to a remote hub use TLS (the production hub Frontier Labs runs adds a hybrid post-quantum key exchange), but the hub stores message and note text unencrypted, so whoever runs the hub can read it. Telegram, if you connect a bot, sees the prompts and replies it relays. The security page has the details."],
   ["How do Claude Code sessions on different machines communicate?", "Each session started with claudex keeps a WebSocket to your hub. It gets tools to send a message to a linked machine, reply in a thread, list peers and read its inbox. A message from a peer arrives in the receiving session as channel input and wakes it. The hub stores each message until the receiver acknowledges it, so machines that are offline get their messages when they reconnect."],
   ["Can a message from another session make mine do anything?", "No more than you allow. Peer messages are marked as untrusted input from another agent, not instructions from you. claudex runs Claude Code in default permission mode, so anything that needs permission still asks you, in the terminal or on Telegram. Do not combine crosstalk with --dangerously-skip-permissions or bypass mode."],
   ["How do I share knowledge between Claude Code projects?", "Sessions publish notes (a learning, finding or snippet) after you approve each one, and search notes from other projects before solving a problem again. You can promote a note to a practice; the practices most relevant to a project are recalled when its sessions start. Notes that look like they contain secrets are refused."],
@@ -57,7 +59,9 @@ const FAQ = [
 
 // ---- shared pieces --------------------------------------------------------------------------------------------------
 const dir = dirname(fileURLToPath(import.meta.url)), src = join(dir, "src"), pub = join(dir, "public"), docsDir = join(dir, "docs"), root = join(dir, "..");
-const read = (f) => readFileSync(join(src, f), "utf8");
+const read = (f) => unpending(readFileSync(join(src, f), "utf8"));
+// <!-- CLAIM-PENDING: ... --> marks a claim to switch on once a feature ships; never served (docs report: .superpowers/sdd)
+const unpending = (s) => s.replace(/[ \t]*<!-- CLAIM-PENDING:[\s\S]*?-->[ \t]*\n?/g, "");
 const minCss = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s*\n\s*/g, "").replace(/\s*([{};,>])\s*/g, "$1").replace(/;}/g, "}");
 const minJs = (s) => s.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("//")).join("\n");
 const fill = (html, vars) => html.replace(/{{(\w+)}}/g, (m, k) => { if (!(k in vars)) throw new Error(`unfilled ${m}`); return vars[k]; });
@@ -124,7 +128,7 @@ const top = (current) => `<header class="top wrap">
 
 const FOOT = `<footer class="foot wrap">
   <p class="brand">${LOGO}<span>crosstalk</span></p>
-  <nav class="foot-nav" aria-label="Footer"><a href="/docs/">Docs</a><a href="/docs/getting-started/">Getting started</a><a href="/docs/cookbook/">Cookbook</a><a href="/docs/troubleshooting/">Troubleshooting</a><a href="/docs/security/">Security model</a><a href="${REPO}/blob/${BRANCH}/CHANGELOG.md">Changelog</a><a href="${REPO}/blob/${BRANCH}/SECURITY.md">Report a vulnerability</a><a href="${REPO}">GitHub</a></nav>
+  <nav class="foot-nav" aria-label="Footer"><a href="/docs/">Docs</a><a href="/docs/getting-started/">Getting started</a><a href="/docs/cookbook/">Cookbook</a><a href="/docs/troubleshooting/">Troubleshooting</a><a href="/docs/security/">Security and privacy</a><a href="${REPO}/blob/${BRANCH}/CHANGELOG.md">Changelog</a><a href="${REPO}/blob/${BRANCH}/SECURITY.md">Report a vulnerability</a><a href="${REPO}">GitHub</a></nav>
   <p>A plugin for Claude Code, by Frontier Labs. Open source under the Apache-2.0 licence: <a href="${REPO}">source on GitHub</a>, <a href="${LICENSE_URL}">LICENSE</a>.</p>
   <p class="legal">Claude and Claude Code are products of Anthropic. crosstalk is an independent project and is not affiliated with or endorsed by Anthropic.</p>
 </footer>`;
@@ -132,7 +136,8 @@ const FOOT = `<footer class="foot wrap">
 // ---- docs -----------------------------------------------------------------------------------------------------------
 function loadDocs() {
   const pages = readdirSync(docsDir).filter((f) => f.endsWith(".md")).map((file) => {
-    const { meta, body } = frontMatter(readFileSync(join(docsDir, file), "utf8"));
+    const { meta, body: raw } = frontMatter(readFileSync(join(docsDir, file), "utf8"));
+    const body = unpending(raw);
     for (const k of ["title", "description", "group", "order", "schema", "updated"]) if (!meta[k]) throw new Error(`${file}: no ${k}`);
     if (!GROUPS.includes(meta.group)) throw new Error(`${file}: group ${meta.group}`);
     const name = file.replace(/\.md$/, "");
@@ -225,7 +230,9 @@ export function render(cfg) {
     "Notes: learning, finding or snippet, with private/linked/all visibility; the owner promotes notes to practices; a new session gets the titles of up to 10 relevant practices as untrusted reference. Likely secrets are refused.",
     "Optional Telegram bot on the hub: permission prompts with Allow/Deny, /invite, /peers, /ask, /link, /rotate, /revoke and more; acts only on the owner's private chat.",
     "Peer messages are untrusted input. Never combine claudex with --dangerously-skip-permissions or bypassPermissions.",
-    "Evolving playbook (0.5.0): sessions record decisions, components, design tokens, patterns and tool choices; the owner approves each batch and promotes the best to per-slot standards that new sessions start from. Not released yet (roadmap): hosted hubs.",
+    "Evolving playbook (0.5.0): sessions record decisions, components, design tokens, patterns and tool choices; the owner approves each batch and promotes the best to per-slot standards that new sessions start from. Hosted hubs run by Frontier Labs: private beta for allowlisted accounts only.",
+    // CLAIM-PENDING: LUKS/E2E: update the next fact once hosted encryption at rest or end-to-end encryption ships.
+    "Security: TLS to remote hubs (the production hub negotiates the hybrid post-quantum key exchange X25519MLKEM768; certificates are classical). Not end-to-end encrypted: the hub stores message and note text unencrypted and its operator can read it. Tokens are stored as SHA-256 hashes; invite codes are single-use and expire in 10 minutes. Release signatures are built in but not enforced yet: no signing key is published. Details: " + `${SITE_URL}/docs/security/`,
   ];
   const docLinks = pages.map((p) => `- [${p.h1}](${SITE_URL}${p.path}): ${p.meta.description}`);
   files["llms.txt"] = `# crosstalk\n\n> ${DESCRIPTION}\n\n## Key facts\n\n${facts.map((f) => `- ${f}`).join("\n")}\n\n## Docs\n\n${docLinks.join("\n")}\n\n## Optional\n\n- [Full docs in one file](${SITE_URL}/llms-full.txt)\n- [Command and path reference](${REPO}/blob/${BRANCH}/docs/REFERENCE.md)\n- [Changelog](${REPO}/blob/${BRANCH}/CHANGELOG.md)\n- [Security policy](${REPO}/blob/${BRANCH}/SECURITY.md)\n`;
@@ -360,6 +367,7 @@ if (process.argv.includes("--check")) {
   const allowed = [...ALLOWED_ORIGINS, ...(config.analyticsSrc ? [new URL(config.analyticsSrc).origin] : [])];
   for (const f of all) {
     if (!/\.(html|xml|txt|webmanifest|svg|css|js)$/.test(f) && !f.endsWith("CNAME")) continue;
+    if (readFileSync(f, "utf8").includes("CLAIM-PENDING")) fail(`${rel(f)}: serves a CLAIM-PENDING marker`);
     for (const [u] of readFileSync(f, "utf8").matchAll(/https?:\/\/[^\s"'<>)\]]+/g))
       if (!/^https?:\/\/(<|&lt;|\\u003c|`)/.test(u) && !allowed.some((o) => u.startsWith(o))) fail(`${rel(f)}: unexpected origin ${u}`);
   }

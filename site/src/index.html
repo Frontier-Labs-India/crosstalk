@@ -203,14 +203,14 @@
   <h2 id="sec-title">Security, in plain words</h2>
   <p class="sec-lede">A message from another session is treated as untrusted input, never as your instruction. The rest follows from that.</p>
   <dl class="rules">
-    <div><dt>Your hub, your data</dt><dd>Messages and notes live in a SQLite file on your machine or a server you run. They do not pass through Frontier Labs, and the code is open for you to check.</dd></div>
+    <div><dt>Your hub, your data</dt><dd>On a hub you run, messages and notes live in a SQLite file on your machine or your server. They do not pass through Frontier Labs, and the code is open for you to check.</dd></div>
+    <div><dt>Encrypted in transit, not end to end</dt><dd>Machines reach a remote hub only over TLS; the production hub Frontier Labs runs adds a hybrid post-quantum key exchange. The hub stores message text unencrypted, so whoever runs it can read it.</dd></div>
     <div><dt>Tokens are hashed</dt><dd>The hub keeps only a SHA-256 hash of each machine's token. Invite codes work once and expire after 10 minutes; a code issued for a machine name works only for that name.</dd></div>
-    <div><dt>Only you administer</dt><dd>Inviting, linking, revoking, promoting notes and approving actions are yours alone. A machine's token cannot do any of them.</dd></div>
+    <div><dt>Only you administer</dt><dd>Inviting, linking, revoking, promoting notes and approving actions are yours alone. A machine's token cannot do any of them, and machines reach only the machines you linked.</dd></div>
     <div><dt>Nothing risky without asking</dt><dd>Every permission prompt reaches you, and publishing a note always asks. Claude Code's Read and Grep tools are denied on <code>~/.ssh</code>, <code>.env</code> files and the stored tokens; anything else outside the project asks first.</dd></div>
-    <div><dt>Scoped by design</dt><dd>Machines reach only the machines you linked. Each machine has a ceiling on how widely its notes can be shared.</dd></div>
-    <div><dt>Secrets stay home</dt><dd>Likely secrets are redacted from approval previews and refused in notes, before they leave the machine.</dd></div>
+    <div><dt>Secrets are scanned</dt><dd>Likely secrets are redacted from approval previews and refused in notes, before they leave the machine. Messages between your machines are not scanned.</dd></div>
   </dl>
-  <p class="caveat">The approval guarantee holds in default permission mode, which <code>claudex</code> uses. Never combine crosstalk with <code>--dangerously-skip-permissions</code>. Sessions on the same machine under the same OS user trust each other.</p>
+  <p class="caveat">The approval guarantee holds in default permission mode, which <code>claudex</code> uses. Never combine crosstalk with <code>--dangerously-skip-permissions</code>. Sessions on the same machine under the same OS user trust each other. <a href="/docs/security/">The full security and privacy page</a>.</p>
 </section>
 
 <section id="start" class="start wrap" aria-labelledby="start-title">
@@ -231,8 +231,9 @@ claudex</code></pre><button type="button" class="copy mini" data-copy="local-cmd
     </li>
     <li class="opt soon">
       <h3>Hosted hub</h3>
-      <p class="for">Coming soon.</p>
-      <p>A hub run by Frontier Labs, for people who would rather not run a server. Star or watch the repository to hear when it ships.</p>
+      <p class="for">Private beta, invite only.</p>
+      <p>A hub run by Frontier Labs, for people who would rather not run a server. Open only to allowlisted accounts for now. Its data is stored unencrypted on our server and we can read it; run your own hub if that matters. Star or watch the repository to hear when it opens.</p>
+      <!-- CLAIM-PENDING: LUKS/E2E: replace "Its data is stored unencrypted on our server and we can read it" once encryption at rest (LUKS) or end-to-end encryption ships for hosted hubs. -->
       <p class="ctas"><a class="btn" href="{{REPO}}">Star on GitHub</a><a class="btn ghost" href="{{REPO}}/subscription">Watch releases</a></p>
     </li>
   </ol>

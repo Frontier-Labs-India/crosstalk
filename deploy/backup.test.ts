@@ -36,7 +36,7 @@ const srv = Bun.serve({
 function sh(path: string, body: string) { writeFileSync(path, `#!/bin/bash\n${body}\n`); chmodSync(path, 0o755); }
 function which(t: string) { return Bun.spawnSync(["bash", "-c", `command -v ${t}`]).stdout.toString().trim(); }
 const TOOLS = ["bash", "sh", "gzip", "gunzip", "find", "chmod", "mv", "rm", "date", "stat", "numfmt", "sha256sum", "tr", "sed",
-  "cat", "tail", "sort", "head", "mktemp", "realpath", "dirname", "basename", "install", "cp", "chown", "id", "tee", "env", "printf"];
+  "cat", "tail", "sort", "head", "awk", "grep", "mktemp", "realpath", "dirname", "basename", "install", "cp", "chown", "id", "tee", "env", "printf"];
 const REAL_AGE = which("age"), REAL_KEYGEN = which("age-keygen"), REAL_SQLITE = which("sqlite3");
 
 // One scratch world per test: farm (system tools), stubs, logs, backup dir, db.
@@ -52,7 +52,8 @@ beforeEach(() => {
   const L = w.logs;
   sh(join(w.stubs, "curl"), `echo "$*" >> ${L}/curl.argv; env >> ${L}/curl.env; tee -a ${L}/curl.stdin | /usr/bin/curl "$@"`);
   // encrypt: "AGE:" + stdin to -o; decrypt (-d -i id -- src): strip it
-  sh(join(w.stubs, "age"), `echo "$*" >> ${L}/age.argv; env >> ${L}/age.env
+  sh(join(w.stubs, "age"), `[ "$1" != --version ] || { echo "\${STUB_AGE_VERSION-1.2.1}"; exit 0; }
+echo "$*" >> ${L}/age.argv; env >> ${L}/age.env
 if [ "$1" = -d ]; then tail -c +5 "\${@: -1}"; else out=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done; { printf AGE:; cat; } > "$out"; fi`);
   sh(join(w.stubs, "sqlite3"), `echo "$*" >> ${L}/sqlite3.argv
 case "$2" in .backup*) cp "$1" "\${2#.backup }" ;; PRAGMA*) echo "\${STUB_INTEGRITY:-ok}" ;; esac`);
@@ -385,6 +386,60 @@ test("restore --install: stages only in a root-only dir it owns; a writable targ
   expect(lstatSync(L).isSymbolicLink()).toBe(false);
 });
 
+// Recipient-agnostic encryption (docs/BACKUP.md "Post-quantum backups"): any recipient string, PQ claimed only when
+// every recipient is age1pq1... AND age >= 1.3.0; mixed kinds and PQ on an old age are refused before anything is written.
+const PQ = "age1pq1" + "q".repeat(60);
+test("backup: classical recipient is used and labelled not post-quantum", async () => {
+  const b = await run("backup.sh");
+  expect(b.code).toBe(0);
+  expect(b.out).toContain("encryption: classical (X25519, ssh or plugin recipient; not post-quantum), age 1.2.1");
+  expect(b.out).not.toMatch(/encryption: post-quantum/);
+});
+test("backup: a PQ recipient on age 1.2.1 is refused (plain copy only); on v1.3.0 it is used and called post-quantum", async () => {
+  writeFileSync(w.pub, `# owner, 2026-12\n${PQ}\n`);
+  const old = await run("backup.sh");
+  expect(old.code).toBe(0);
+  expect(old.out).toContain("needs age >= 1.3.0");
+  expect(existsSync(enc())).toBe(false);
+  expect(log("age.argv")).toBe("");
+  expect(existsSync(join(w.dir, `hub-${DAY}.db`))).toBe(true);
+  for (const v of ["", "(devel)", "v1.3.0-rc.1"]) { // unknown versions never count as PQ-capable
+    const u = await run("backup.sh", [], { STUB_AGE_VERSION: v });
+    expect(u.out).toContain("of unknown version");
+    expect(existsSync(enc())).toBe(false);
+  }
+  const b = await run("backup.sh", [], { STUB_AGE_VERSION: "v1.3.0" });
+  expect(b.code).toBe(0);
+  expect(b.out).toContain("encryption: post-quantum hybrid (ML-KEM-768 + X25519), age 1.3.0");
+  expect(log("age.argv")).toBe(`-R ${w.pub} -o ${enc()}.tmp\n`);
+});
+test("backup: mixed PQ and classical recipients are refused even on a new age", async () => {
+  writeFileSync(w.pub, `${PQ}\nage1examplerecipient\n`);
+  const b = await run("backup.sh", [], { STUB_AGE_VERSION: "1.4.2" });
+  expect(b.out).toContain("mixes post-quantum");
+  expect(existsSync(enc())).toBe(false);
+  writeFileSync(w.pub, "# only a comment\n");
+  expect((await run("backup.sh")).out).toContain("no recipient in");
+});
+test("restore: a PQ file or PQ identity on an old age stops before decrypting, with the reason", async () => {
+  const out = join(w.root, "out"); mkdirSync(out);
+  const pqFile = join(w.root, "hub-2026-12-14.db.gz.age");
+  writeFileSync(pqFile, "age-encryption.org/v1\n-> mlkem768x25519 abc\nZm9v\n--- mac\nbinary");
+  writeFileSync(join(w.root, "id.key"), "AGE-SECRET-KEY-1STUB\n");
+  const r = await run("restore-backup.sh", [pqFile, join(w.root, "id.key"), out]);
+  expect(r.code).toBe(1);
+  expect(r.err).toContain("decrypting needs age >= 1.3.0");
+  expect(log("age.argv")).toBe("");
+  // an identity file holding the old X25519 key and a new PQ key: classical files need age >= 1.3 too (1.2 cannot parse it)
+  await run("backup.sh");
+  writeFileSync(join(w.root, "both.key"), "AGE-SECRET-KEY-1OLDSTUB\nAGE-SECRET-KEY-PQ-1NEWSTUB\n");
+  const r2 = await run("restore-backup.sh", [enc(), join(w.root, "both.key"), out]);
+  expect(r2.code).toBe(1);
+  const r3 = await run("restore-backup.sh", [enc(), join(w.root, "both.key"), out], { STUB_AGE_VERSION: "v1.3.0" });
+  expect(r3.code, r3.err).toBe(0);
+  expect(r3.out).toContain("integrity ok");
+});
+
 const realAge = REAL_AGE && REAL_KEYGEN && REAL_SQLITE ? test : test.skip;
 realAge("round trip with a real age keypair and sqlite3, then --install (owner, 0600, old WAL kept with the old db)", async () => {
   const key = join(w.root, "owner.key");
@@ -411,6 +466,21 @@ realAge("round trip with a real age keypair and sqlite3, then --install (owner, 
   const bad = await run("restore-backup.sh", [enc(), other, out2]);
   expect(bad.code).toBe(1);
   expect(readdirSync(out2)).toEqual([]);
+
+  // key rotation: a backup made to a new key restores with one identity file holding old and new keys, and so do the
+  // old backups (the mixed old/new set stays restorable)
+  const nkey = join(w.root, "new.key");
+  Bun.spawnSync([REAL_KEYGEN, "-o", nkey]);
+  writeFileSync(w.pub, Bun.spawnSync([REAL_KEYGEN, "-y", nkey]).stdout);
+  const oldEnc = join(w.root, "old.db.gz.age"); writeFileSync(oldEnc, readFileSync(enc()));
+  expect((await run("backup.sh", [], { BACKUP_DATE: "2026-12-14" }, { realAge: false })).code).toBe(0);
+  const both = join(w.root, "both.key"); writeFileSync(both, readFileSync(key, "utf8") + readFileSync(nkey, "utf8"));
+  for (const f of [oldEnc, join(w.dir, "hub-2026-12-14.db.gz.age")]) {
+    const o = mkdtempSync(join(w.root, "rot-"));
+    const rr = await run("restore-backup.sh", [f, both, o]);
+    expect(rr.code, rr.err).toBe(0);
+    expect(rr.out).toContain("encrypted to: X25519");
+  }
 
   const live = join(w.root, "live"); mkdirSync(live);
   const L = join(live, "hub.db");

@@ -5,7 +5,8 @@ import { purge } from "./messages";
 import { limitsFromEnv, tenantPurge, trimToFit, type Limits } from "./limits";
 import type { Callback } from "./approvals";
 import { installerError } from "./commands";
-import { fetchTelegram, handleBotCallback, handleMessage, maybeDigest, notifyAskReply, notifyJoin, pollTelegram, setBotProfile, setOwnerCommands, type BotApi, type BotCtx } from "./telegram";
+import { initDataKey, miniappError, purgeApp } from "./miniapp";
+import { fetchTelegram, handleBotCallback, handleMessage, maybeDigest, notifyAskReply, notifyJoin, pollStats, pollTelegram, setBotProfile, setOwnerCommands, type BotApi, type BotCtx } from "./telegram";
 
 const env = process.env;
 const fake = env.TG_FAKE === "1";
@@ -26,6 +27,10 @@ try { limits = limitsFromEnv(env); } catch (e) { console.error((e as Error).mess
 // HUB_INSTALLER_URL (with HUB_PUBLIC_URL): a malformed value stops the hub rather than print a broken or unsafe install line.
 const installerBad = installerError(env);
 if (installerBad) { console.error(installerBad); process.exit(1); }
+// HUB_MINIAPP=1 (owner dashboard): refused at start without a real bot and an https HUB_PUBLIC_URL origin.
+const miniBad = miniappError(env);
+if (miniBad) { console.error(miniBad); process.exit(1); }
+const miniapp = env.HUB_MINIAPP === "1" ? { key: initDataKey(botToken), ownerId, publicUrl: env.HUB_PUBLIC_URL!, tgLastOk: () => pollStats.lastOk } : undefined;
 const anyLimit = limits.tenant || limits.readonly || !!limits.readonlyFile || Object.values(limits).some((v) => typeof v === "number");
 
 const db = openDb(env.HUB_DB ?? "/var/lib/claude-cross/hub.db");
@@ -43,7 +48,7 @@ const tg = fake ? fakeTg : fetchTelegram(botToken, ownerId);
 // A successful enroll tells the owner, with one-tap Link buttons; a peer's reply on an /ask thread is forwarded to the owner
 // (ctx is set before any request can arrive).
 // HUB_HOST: the listen address, 127.0.0.1 unless set (a compose hub listens on its private network, behind Caddy).
-const hub = startHub({ db, port: Number(env.HUB_PORT || 47800), hostname: env.HUB_HOST || "127.0.0.1", trustProxy: env.HUB_TRUST_PROXY === "1", ...(anyLimit && { limits }), ...(telegramOn && { telegram: tg, ownerId,
+const hub = startHub({ db, port: Number(env.HUB_PORT || 47800), hostname: env.HUB_HOST || "127.0.0.1", trustProxy: env.HUB_TRUST_PROXY === "1", ...(anyLimit && { limits }), ...(miniapp && { miniapp }), ...(telegramOn && { telegram: tg, ownerId,
   onEnroll: (peer: string, rotated: boolean) => notifyJoin(ctx, peer, rotated),
   onAskReply: (peer: string, thread: string, body: string, id: string) => notifyAskReply(ctx, peer, thread, body, id) }) });
 const ctx: BotCtx = { db, conns: hub.conns, tg, ownerId, now: Date.now };
@@ -85,6 +90,7 @@ const digestCheck = () => { if (telegramOn) maybeDigest(ctx).catch((e) => consol
 const purgeAll = () => {
   try {
     purge(db, Date.now());
+    purgeApp(db, Date.now());
     if (limits.tenant) tenantPurge(db, Date.now());
     // The only trim that may drop audit rows (peer-triggered ones older than 7 days, summarised): hourly, never on a peer's frame.
     if (limits.maxDbBytes !== null) trimToFit(db, limits.maxDbBytes, Date.now(), true);

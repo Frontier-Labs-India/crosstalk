@@ -81,6 +81,8 @@ export const setBotProfile = (token: string, log: (m: string) => void = console.
 ].map((p) => p.catch((e) => log((e as Error).message))));
 
 // Long-poll loop; returns a stop function. Edited messages go to onMessage too, which drops them.
+// lastOk: when getUpdates last succeeded (the dashboard's health view); in memory only.
+export const pollStats = { lastOk: null as number | null };
 // With db, the last handled update_id is kept in kv, so a restart neither replays handled commands nor
 // skips updates (e.g. approval taps) that arrived while the hub was down.
 export function pollTelegram(token: string, onCallback: (cb: Callback) => Promise<void> | void, backoffMs = 1000,
@@ -94,6 +96,7 @@ export function pollTelegram(token: string, onCallback: (cb: Callback) => Promis
         const ups: any[] = await call(token, "getUpdates", { timeout: 30, offset, allowed_updates: ["callback_query", "message"] },
           AbortSignal.any([ac.signal, AbortSignal.timeout(40_000)]));
         delay = backoffMs;
+        pollStats.lastOk = Date.now();
         for (const u of ups) {
           offset = Math.max(offset, u.update_id + 1);
           const m = u.message ?? u.edited_message;

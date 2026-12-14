@@ -46,7 +46,7 @@ Hi Product Hunt. I run Claude Code in several projects, on a laptop and a server
 - **Shared notes.** A session can publish a learning after solving something (it always asks you first). Other projects search notes before solving the same thing again.
 - **Approvals on your phone (optional).** With a Telegram bot on your hub, permission prompts arrive with Allow and Deny buttons.
 
-Start with one line on one machine: local mode needs no server. For several machines you run a small hub with Docker Compose. The hub is yours: messages and notes live in its SQLite file, not with us.
+Start with one line on one machine: local mode needs no server. For several machines you run a small hub with Docker Compose. The hub is yours: messages and notes live in its SQLite file, not with us. They travel over TLS but are not end-to-end encrypted, so whoever runs the hub can read them. Hosted hubs (run by us, so we could read them) are in a private beta for allowlisted accounts.
 
 Honest limits: crosstalk loads as a Claude Code development channel (a research-preview feature), so you confirm a warning at each start. Claude Code's built-in cross-session messaging may be enough if all your sessions are under one account and you only need messages; crosstalk adds a self-hosted hub, links across accounts, shared notes and phone approvals. Local mode on macOS is not tested yet.
 

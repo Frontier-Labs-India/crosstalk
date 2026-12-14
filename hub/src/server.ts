@@ -7,6 +7,7 @@ import { permReq, type TelegramApi } from "./approvals";
 import { noteHandlers, recall, stageLog } from "./notes";
 import { playbookHandlers, recallStandards } from "./playbook";
 import { isReadOnly, refuseWrite, storageCheck, trimToFit, type Limits } from "./limits";
+import { createMiniApp, type MiniAppConfig } from "./miniapp";
 
 type WsData = { peer: string; connId: string; ip: string; counted?: boolean };
 // Bytes a peer sent in the current and the previous minute window: the byte budget. Kept per peer, so a reconnect
@@ -70,7 +71,8 @@ handlers.perm_verdict = (ctx, peer) => {
 
 // onEnroll: told after each successful enroll; fire-and-forget, so a failing notice never costs the machine its token.
 export function startHub(opts: { db: Db; port: number; hostname?: string; now?: () => number; pushIntervalMs?: number; telegram?: TelegramApi; ownerId?: number;
-  onEnroll?: (peer: string, rotated: boolean) => unknown; onAskReply?: HubCtx["onAskReply"]; maxConnsPerIp?: number; trustProxy?: boolean; limits?: Limits }) {
+  onEnroll?: (peer: string, rotated: boolean) => unknown; onAskReply?: HubCtx["onAskReply"]; maxConnsPerIp?: number; trustProxy?: boolean; limits?: Limits;
+  miniapp?: MiniAppConfig }) { // the owner dashboard (HUB_MINIAPP=1); absent: /app/ and /v1/app/ are the plain 404
   const { db } = opts;
   const now = opts.now ?? Date.now;
   const map = new Map<string, Sock>();
@@ -88,6 +90,7 @@ export function startHub(opts: { db: Db; port: number; hostname?: string; now?: 
     raw: (p, frame) => map.get(p)?.send(JSON.stringify(frame)) ?? 0,
   };
   const ctx: HubCtx = { db, conns, now, tg: opts.telegram, ownerId: opts.ownerId, onAskReply: opts.onAskReply, limits };
+  const app = opts.miniapp && createMiniApp({ db, now, online: (p) => map.has(p), startedAt: now(), ...opts.miniapp });
 
   // R23: queued rows (e.g. admin announcements written by another process) reach live sessions without IPC.
   const tick = () => {
@@ -108,6 +111,8 @@ export function startHub(opts: { db: Db; port: number; hostname?: string; now?: 
     error: () => new Response("internal", { status: 500 }),
     async fetch(req, srv) {
       const url = new URL(req.url);
+      // Before every existing route; a null answer (wrong host, unknown file) falls through to the plain 404 below.
+      if (app && (url.pathname.startsWith("/app/") || url.pathname.startsWith("/v1/app/"))) { const r = await app.handle(req); if (r) return r; }
       // Liveness for the alert timer: nothing else (no version, no counts).
       if (url.pathname === "/v1/health" && req.method === "GET") return json({ ok: true });
       if (url.pathname === "/v1/enroll" && req.method === "POST") {

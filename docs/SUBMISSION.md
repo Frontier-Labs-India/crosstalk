@@ -64,7 +64,7 @@ Legend: ✅ met, ⚠️ met with a caveat or needs an owner decision, ❌ gap.
 | README of 40+ words in the plugin folder | checklist | `plugin/README.md`: install, what it runs, sends and fetches, inert outside `claudex` | ✅ |
 | README describes everything the plugin runs, sends or fetches | checklist (security scan) | `plugin/README.md`, `docs/PRIVACY.md` (each claim tied to the code) | ✅ |
 | Install instructions | publish | root `README.md` (installer), `plugin/README.md` (marketplace line), `docs/install/` | ✅ |
-| Security model | (our own bar) | root `README.md` "Security in plain words"; `docs/REFERENCE.md#trust-model` | ✅ |
+| Security model | (our own bar) | root `README.md` "Security and privacy", `/docs/security/`; `docs/REFERENCE.md#trust-model` | ✅ |
 | Privacy / data handling answers (personal data, other destinations, retention, under-18) | submit, step 4 | `docs/PRIVACY.md`; draft answers below | ✅ |
 | Reachable contact email (compliance step) | submit, step 5 | ❌ **No support email is published.** Issues are enabled on the repository. The owner needs a monitored address (for example a `support@` or `crosstalk@` mailbox on frontier-labs.in) for the portal. A `SECURITY.md` with a private reporting route is also missing. | ❌ owner |
 
@@ -153,11 +153,13 @@ warning. As the checklist says, a clean CLI run does not guarantee a clean porta
 
 - **Does it read or store personal data?** It stores the messages and notes that the user's own Claude Code sessions
   exchange, on a hub the user runs (SQLite on the user's machine or server). It does not send them to the publisher.
+  They reach a remote hub over TLS but are not end-to-end encrypted: the hub stores them in plaintext. (Users in the
+  invite-only hosted beta use a hub the publisher runs, under its own privacy policy; the publisher can read that data.)
 - **Does it send data to services other than its declared connectors?** To the user's own hub (address chosen by the
   user); a version check about once a day (hourly retries after a failure) to the update origin recorded at install (`crosstalk.frontier-labs.in` for the public
   installer, the user's hub otherwise); the npm registry for `bun install`; and, only if the user configures it,
   Telegram's Bot API through the user's own bot.
-- **How long does it keep data?** Delivered messages: 30 days after delivery. Approvals: 30 days after expiry. Notes:
+- **How long does it keep data?** Delivered messages: 30 days after the receiving machine acknowledges them. Approvals: 30 days after expiry. Notes:
   until the owner unpublishes them. Details in `docs/PRIVACY.md`.
 - **Intended for people under 18?** No; it is a developer tool.
 
@@ -179,13 +181,16 @@ against, and the extra fields if the form asks for them.
   approve are offered to new sessions when they start.
 
   Everything goes through a hub you run: a small SQLite service on your own server, or on 127.0.0.1 in local mode
-  for the projects on one machine. Nothing passes through the publisher. Optionally, every permission prompt
+  for the projects on one machine. Nothing passes through the publisher (unless you join the invite-only hosted beta,
+  where the publisher runs your hub and can read it). Optionally, every permission prompt
   reaches your phone through your own Telegram bot, with Allow and Deny buttons, and the bot lets you invite and link
   machines.
 
   Security first: messages from other sessions are treated as untrusted input; sessions run in default permission
   mode; publishing a note always asks; only you can approve, invite, link or revoke; the hub stores only hashes of
-  machine tokens; likely secrets are redacted before anything leaves the machine. Open source under Apache-2.0.
+  machine tokens; likely secrets are redacted from permission prompts and refused in notes before they leave the
+  machine. Connections to a remote hub use TLS; messages are not end-to-end encrypted, so whoever runs the hub can read
+  them. Open source under Apache-2.0.
 
   Requires Bun. Uses Claude Code channels (research preview); until crosstalk is on the channel allowlist, the
   `claudex` launcher loads it as a development channel.
@@ -256,7 +261,8 @@ against, and the extra fields if the form asks for them.
 > - It handles `notifications/claude/channel/permission_request` by redacting likely secrets and forwarding the
 >   prompt to the owner's Telegram through the hub. Prompts answered in the terminal simply expire.
 >
-> Data stays on the user's hub; the only request to us is a version check about once a day when the user installed from our
+> Data stays on the user's hub (not end-to-end encrypted: the hub stores it in plaintext; users of our invite-only
+> hosted beta use a hub we run); otherwise the only request to us is a version check about once a day when the user installed from our
 > site. Other destinations: the npm registry (first start), and Telegram only through the owner's own bot. Privacy details: <https://github.com/Frontier-Labs-India/crosstalk/blob/main/docs/PRIVACY.md>.
 >
 > Thank you,
